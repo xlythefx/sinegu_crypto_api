@@ -308,6 +308,9 @@ class EngineSyncController extends Controller
             // Streak sizing at entry, recovered from the entry's tag by the
             // webhook close path only — the pollers never know it.
             ...EntryStreak::rules('rows.*.'),
+            // The balance the trade was sized on (the tag's size-weighted
+            // average), same path: the % of a trade is its P&L over it.
+            'rows.*.entry_balance' => ['sometimes', 'nullable', 'numeric', 'gt:0'],
         ]);
 
         $table = $this->schema($exchange)->pastPositions;
@@ -357,6 +360,7 @@ class EngineSyncController extends Controller
                     'closed_at' => $row['closed_at'],
                     'strategy' => $row['strategy'] ?? null,
                     ...EntryStreak::fromPayload($row),
+                    'entry_balance' => $row['entry_balance'] ?? null,
                     'created_at' => now(),
                 ]);
                 $inserted++;
@@ -366,7 +370,7 @@ class EngineSyncController extends Controller
 
             // Fill only the gaps — never overwrite what an earlier sync wrote.
             $fill = [];
-            foreach (['entry_price', 'exit_price', 'strategy', 'increments_closed'] as $col) {
+            foreach (['entry_price', 'exit_price', 'strategy', 'increments_closed', 'entry_balance'] as $col) {
                 if ($existing->$col === null && isset($row[$col])) {
                     $fill[$col] = $row[$col];
                 }

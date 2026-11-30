@@ -183,6 +183,20 @@ class AnalyticsController extends Controller
         ] = UserStatsService::capitalWalk($everyTrade, $flowByDay, $accounts);
         $initialDeposit = (float) $accounts->sum('initial_deposit');
 
+        // A ticker / strategy chip narrows the trades, so a saved day (every
+        // trade) no longer applies: the selected trades' own daily %, on the
+        // same bases as the saved days (UserStatsService::dayPercents — the
+        // balance each trade was sized on, else the day's start).
+        $dailyPctFiltered = [];
+        if ($chipFiltered) {
+            $own = UserStatsService::singleCapital($everyTrade, $accounts);
+            foreach ($past->groupBy(fn ($p) => Carbon::parse($p->closed_at)->toDateString()) as $date => $rows) {
+                [$pct, $pctGross] = UserStatsService::dayPercents($rows, $dailyCapital[$date] ?? null, $own);
+                $dailyPctFiltered[$date] = ['pct' => $pct, 'pct_gross' => $pctGross];
+            }
+            ksort($dailyPctFiltered);
+        }
+
         // The saved daily percentages the Date Range card ADDS up. Saved from
         // the trades and flows already loaded above (no extra query), through
         // the same function as the P&L calendar's cells, then read back — what
@@ -356,6 +370,8 @@ class AnalyticsController extends Controller
                 // Saved per-day % of the starting balance (`daily_returns`),
                 // the P&L calendar's figure — summed by the Period Return.
                 'daily_returns' => (object) $dailyReturns,
+                // Only with a chip on: the selected trades' daily % (above).
+                'daily_pct_filtered' => (object) $dailyPctFiltered,
                 // Capital the account held before any transfer we have on
                 // record — the walk's seed. NOT `baseline`, which is net flows
                 // alone and leaves this out.

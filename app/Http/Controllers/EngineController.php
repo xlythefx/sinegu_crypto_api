@@ -444,7 +444,7 @@ class EngineController extends Controller
         return response()->json([
             'success' => true,
             'open_strategies' => $query
-                ->get(['api_key', 'symbol', 'position_side', 'strategy', ...EntryStreak::COLUMNS])
+                ->get(['api_key', 'symbol', 'position_side', 'strategy', ...EntryStreak::COLUMNS, 'entry_balance'])
                 ->values(),
         ]);
     }
@@ -457,6 +457,13 @@ class EngineController extends Controller
      * Every entry of a stack shares one step, so the streak columns are always
      * the latest entry's (absent = normal size). The label is kept when an
      * entry arrives without one — an older entry's label is still the stack's.
+     *
+     * The balance the entry was sized on (2026-11-30, `entry_balance` +
+     * `entry_qty`) is kept as a size-weighted average over the stack's
+     * entries: three entries sized on 1,000 / 1,010 / 1,020 close as one trade
+     * sized on their average. `entry_first` (the account held nothing on the
+     * coin and side before this entry) starts the average over, so a tag a
+     * position closed outside the bot left behind never mixes into a new one.
      */
     public function storeOpenStrategy(string $exchange, Request $request): JsonResponse
     {
@@ -470,6 +477,9 @@ class EngineController extends Controller
             'position_side' => ['required', 'string', 'max:8'],
             'strategy' => ['nullable', 'string', 'max:100'],
             ...EntryStreak::rules(),
+            'entry_balance' => ['sometimes', 'nullable', 'numeric', 'gt:0'],
+            'entry_qty' => ['sometimes', 'nullable', 'numeric', 'gt:0'],
+            'entry_first' => ['sometimes', 'boolean'],
         ]);
 
         $key = [
@@ -483,11 +493,27 @@ class EngineController extends Controller
             $values['strategy'] = $data['strategy'];
         }
 
-        // Neither a label nor a streak: nothing to start a tag for. An
-        // existing tag is still updated, which clears a streak left by a
+        $existing = OpenStrategy::where($key)->first();
+        $balance = isset($data['entry_balance']) ? (float) $data['entry_balance'] : null;
+        $qty = isset($data['entry_qty']) ? (float) $data['entry_qty'] : null;
+        if ($balance !== null && $qty !== null) {
+            $priorQty = (float) ($existing->entry_qty ?? 0);
+            $priorBalance = $existing?->entry_balance;
+            if (! empty($data['entry_first']) || $priorBalance === null || $priorQty <= 0) {
+                $values['entry_balance'] = round($balance, 8);
+                $values['entry_qty'] = $qty;
+            } else {
+                $total = $priorQty + $qty;
+                $values['entry_balance'] = round(((float) $priorBalance * $priorQty + $balance * $qty) / $total, 8);
+                $values['entry_qty'] = $total;
+            }
+        }
+
+        // Neither a label, a streak nor a balance: nothing to start a tag for.
+        // An existing tag is still updated, which clears a streak left by a
         // position closed outside the bot (never consumed).
         if (! isset($values['strategy']) && $values['streak_kind'] === null
-            && ! OpenStrategy::where($key)->exists()) {
+            && ! isset($values['entry_balance']) && $existing === null) {
             return response()->json(['success' => true]);
         }
 

@@ -664,6 +664,10 @@ class UserStatsService
         // lives in, because ids repeat across the per-exchange tables.
         'id', 'uni_id', 'symbol', 'position_side', 'position_amt', 'realized_pnl',
         'exchange_fee', 'fee_source', 'exit_price', 'side', 'strategy', 'closed_at',
+        // What a day's % is measured on (dayPercents): the balance the trade
+        // was sized on, and whose account it is. Read, never sent as-is —
+        // calendarDays maps every field it returns.
+        'api_key', 'entry_balance',
     ];
 
     /**
@@ -765,27 +769,104 @@ class UserStatsService
     public static function dailyReturns(Collection $trades, array $flowByDay, Collection $accounts): array
     {
         ['start' => $startBalance] = self::capitalWalk($trades, $flowByDay, $accounts);
-        $pctOf = fn (float $pnl, ?float $base) => $base !== null && $base > 0
-            ? round($pnl / $base * 100, 2)
-            : null;
+        $own = self::singleCapital($trades, $accounts);
 
         $days = [];
         foreach ($trades->groupBy(fn ($t) => substr((string) $t->closed_at, 0, 10)) as $date => $rows) {
-            $pnl = round((float) $rows->sum('pnl_net'), 2);
-            $pnlGross = round((float) $rows->sum('pnl_gross'), 2);
             $balance = $startBalance[$date] ?? null;
+            [$pct, $pctGross] = self::dayPercents($rows, $balance, $own);
             $days[$date] = [
                 'start_balance' => $balance,
-                'pnl' => $pnl,
-                'pnl_gross' => $pnlGross,
-                'pct' => $pctOf($pnl, $balance),
-                'pct_gross' => $pctOf($pnlGross, $balance),
+                'pnl' => round((float) $rows->sum('pnl_net'), 2),
+                'pnl_gross' => round((float) $rows->sum('pnl_gross'), 2),
+                'pct' => $pct,
+                'pct_gross' => $pctGross,
                 'trades' => $rows->count(),
             ];
         }
         ksort($days);
 
         return $days;
+    }
+
+    /**
+     * One day's % after and before fees: each trade's P&L over the balance it
+     * was measured on ({@see tradeBase}), added up, rounded to 2 dp once. A day
+     * where any trade has no base at all reads null — never a divide-by-pennies.
+     *
+     * @return array{0: ?float, 1: ?float}
+     */
+    public static function dayPercents(Collection $rows, ?float $dayStart, bool $own): array
+    {
+        $usesEntry = $own && $rows->contains(fn ($t) => (float) ($t->entry_balance ?? 0) > 0);
+        if (! $usesEntry) {
+            // Every trade on the day's starting balance: the formula the
+            // calendar always printed, rounding included (day P&L to the cent
+            // first), so a day with no entry balance reads exactly as before.
+            $ok = $dayStart !== null && $dayStart > 0;
+
+            return [
+                $ok ? round(round((float) $rows->sum('pnl_net'), 2) / $dayStart * 100, 2) : null,
+                $ok ? round(round((float) $rows->sum('pnl_gross'), 2) / $dayStart * 100, 2) : null,
+            ];
+        }
+
+        $pct = 0.0;
+        $pctGross = 0.0;
+        foreach ($rows as $t) {
+            if ($t->pnl_net === null) {
+                continue;
+            }
+            $base = self::tradeBase($t, $dayStart, $own);
+            if ($base === null) {
+                return [null, null];
+            }
+            $pct += (float) $t->pnl_net / $base * 100;
+            $pctGross += (float) $t->pnl_gross / $base * 100;
+        }
+
+        return [round($pct, 2), round($pctGross, 2)];
+    }
+
+    /**
+     * The balance one closed trade is measured on (Dima, 2026-11-30: "the
+     * balance when the trade opened, not the beginning or end of the day").
+     * The bot sizes every entry from the account's balance at that moment and
+     * the closed trade keeps it (`entry_balance`, size-weighted over a
+     * stack's entries), so a deposit or withdrawal made while the trade was
+     * open cannot move its %. Without one (older closes, a close made outside
+     * the bot) the day's starting balance stands in, as before.
+     *
+     * Only where ONE account's money is in view ($own, {@see singleCapital}):
+     * pooling accounts (the master across venues, the whole platform) divides
+     * by the pooled capital, and one account's balance is not that.
+     */
+    public static function tradeBase(object $trade, ?float $dayStart, bool $own): ?float
+    {
+        $entry = $own && isset($trade->entry_balance) ? (float) $trade->entry_balance : 0.0;
+        if ($entry > 0) {
+            return $entry;
+        }
+
+        return $dayStart !== null && $dayStart > 0 ? $dayStart : null;
+    }
+
+    /**
+     * True when the money in view is ONE account's: every trade and every
+     * funded account carry the same api_key. A disconnected account that
+     * never held money or traded does not count (a customer who reconnected).
+     */
+    public static function singleCapital(Collection $trades, Collection $accounts): bool
+    {
+        $keys = $trades->pluck('api_key')->filter()
+            ->merge(
+                $accounts->filter(fn ($a) => (float) ($a->initial_deposit ?? 0) > 0 || (float) ($a->balance ?? 0) > 0)
+                    ->pluck('api_key')
+            )
+            ->filter()
+            ->unique();
+
+        return $keys->count() === 1;
     }
 
     /**

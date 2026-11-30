@@ -173,6 +173,10 @@ class MasterComparison
         );
         $flows = UserStatsService::flowsByDay($this->stats->transactions($accounts, ['type', 'amount', 'created_at']));
         $days = UserStatsService::dailyReturns($trades, $flows, $accounts);
+        // Each close's share uses the same base as its day's % (the balance it
+        // was sized on, when one account's money is in view), so the gap's
+        // parts still add up to the gap.
+        $own = UserStatsService::singleCapital($trades, $accounts);
 
         $inWindow = $trades->filter(function ($t) use ($from, $to) {
             $d = substr((string) $t->closed_at, 0, 10);
@@ -214,8 +218,12 @@ class MasterComparison
                 'worst_day' => $worst,
             ],
             'days' => $days,
-            'closes' => $inWindow->map(function ($t) use ($days) {
-                $base = $days[substr((string) $t->closed_at, 0, 10)]['start_balance'] ?? null;
+            'closes' => $inWindow->map(function ($t) use ($days, $own) {
+                $base = UserStatsService::tradeBase(
+                    $t,
+                    $days[substr((string) $t->closed_at, 0, 10)]['start_balance'] ?? null,
+                    $own,
+                );
 
                 return [
                     'exchange' => $t->exchange,
@@ -223,7 +231,7 @@ class MasterComparison
                     'side' => TradeSide::closed($t->position_side ?? null, $t->side ?? null),
                     'at' => Carbon::parse($t->closed_at, 'UTC')->getTimestamp(),
                     // This close's share of its owner's return, in % points.
-                    'share' => $base !== null && $base > 0 ? (float) ($t->pnl_net ?? 0) / $base * 100 : 0.0,
+                    'share' => $base !== null ? (float) ($t->pnl_net ?? 0) / $base * 100 : 0.0,
                 ];
             })->values(),
         ];

@@ -24,5 +24,9 @@ class OpenStrategy extends Model
         'streak_step',
         'streak_size',
         'streak_base_size',
+        // The balance the stack's entries were sized on (size-weighted) and
+        // the quantity behind that average — copied onto the closed trade.
+        'entry_balance',
+        'entry_qty',
     ];
 }
