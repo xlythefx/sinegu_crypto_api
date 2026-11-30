@@ -310,6 +310,33 @@ class UserStatsService
     }
 
     /**
+     * Win rate, profit factor, expectancy and average R:R of closed trades on
+     * ONE basis: `pnl_gross` (before exchange fees) or `pnl_net` (after), the
+     * fields withFeeBasis() stamps. A trade that won on price and lost only
+     * through its fee is a win on one basis and a loss on the other, so the
+     * two sets differ by more than the fee total.
+     *
+     * @return array{win_rate: ?float, profit_factor: ?float, expectancy: ?float, avg_rr: ?float}
+     */
+    public static function tradeRatios(Collection $past, string $field): array
+    {
+        $wins = $past->where($field, '>', 0);
+        $losses = $past->where($field, '<', 0);
+        $won = (float) $wins->sum($field);
+        $lost = abs((float) $losses->sum($field));
+        $count = $past->count();
+
+        return [
+            'win_rate' => $count ? round($wins->count() / $count * 100, 1) : null,
+            'profit_factor' => $lost > 0 ? round($won / $lost, 2) : null,
+            'expectancy' => $count ? round((float) $past->sum($field) / $count, 2) : null,
+            'avg_rr' => ($losses->count() && $wins->count() && $lost > 0)
+                ? round(($won / $wins->count()) / ($lost / $losses->count()), 1)
+                : null,
+        ];
+    }
+
+    /**
      * Annualized Sharpe from the equity curve's daily fractional RETURNS.
      *
      * Returns, not dollar P&L: a $50 swing is a different risk on a 500 account
@@ -469,39 +496,45 @@ class UserStatsService
             $curve[$i]['equity_gross'] = round($point['equity'] + $cumFees, 2);
         }
 
-        // ---- Metrics (before fees) --------------------------------------
-        $wins = $past->where('pnl_gross', '>', 0);
-        $losses = $past->where('pnl_gross', '<', 0);
-        $grossWin = (float) $wins->sum('pnl_gross');
-        $grossLoss = abs((float) $losses->sum('pnl_gross'));
-        $tradeCount = $past->count();
+        // ---- Metrics: before fees, each with its after-fees twin ---------
+        // The page leads with whichever basis its switch is on (after fees by
+        // default since 2026-11-30), so every strategy figure comes both ways.
+        $ratios = self::tradeRatios($past, 'pnl_gross');
+        $ratiosNet = self::tradeRatios($past, 'pnl_net');
 
         // Drawdown is measured on the curve the user is looking at, so its
         // baseline is that curve's own starting level — equity BEFORE any of
         // the realized P&L was made — not $pctBase. The two differ whenever
         // `initial_deposit` is set, and the curve is the honest denominator:
         // a dip is only meaningful against the capital it dipped from. Both
-        // curves start at the same level; the walk is the before-fees one.
-        $maxDrawdown = self::maxDrawdownPct($dailyGross->values()->all(), $equity - $realized);
+        // curves start at the same level; each basis walks its own daily P&L.
+        $start = $equity - $realized;
+        $maxDrawdown = self::maxDrawdownPct($dailyGross->values()->all(), $start);
+        $maxDrawdownNet = self::maxDrawdownPct($dailyPnl->values()->all(), $start);
 
         $sharpe = self::sharpeFromCurve(array_map(
             fn (array $p) => ['equity' => $p['equity_gross']],
             $curve,
         ));
+        $sharpeNet = self::sharpeFromCurve($curve);
 
         $metrics = [
             'net_pnl' => round($realized + $unrealized, 2),
             'gross_pnl' => round($realizedGross + $unrealized, 2),
             'fees' => $fees['total'],
-            'win_rate' => $tradeCount ? round($wins->count() / $tradeCount * 100, 1) : null,
-            'profit_factor' => $grossLoss > 0 ? round($grossWin / $grossLoss, 2) : null,
-            'expectancy' => $tradeCount ? round($realizedGross / $tradeCount, 2) : null,
-            'avg_rr' => ($losses->count() && $wins->count() && $grossLoss > 0)
-                ? round(($grossWin / $wins->count()) / ($grossLoss / $losses->count()), 1)
-                : null,
+            'win_rate' => $ratios['win_rate'],
+            'win_rate_net' => $ratiosNet['win_rate'],
+            'profit_factor' => $ratios['profit_factor'],
+            'profit_factor_net' => $ratiosNet['profit_factor'],
+            'expectancy' => $ratios['expectancy'],
+            'expectancy_net' => $ratiosNet['expectancy'],
+            'avg_rr' => $ratios['avg_rr'],
+            'avg_rr_net' => $ratiosNet['avg_rr'],
             'max_drawdown' => round($maxDrawdown, 2),
+            'max_drawdown_net' => round($maxDrawdownNet, 2),
             'sharpe' => $sharpe,
-            'trades' => $tradeCount,
+            'sharpe_net' => $sharpeNet,
+            'trades' => $past->count(),
         ];
 
         // ---- Grouped cumulative P&L (by asset / by strategy) ----------
@@ -521,18 +554,18 @@ class UserStatsService
                         'cum_net' => round($cumNet, 2),
                     ];
                 }
-                $w = $rows->where('pnl_gross', '>', 0);
-                $l = $rows->where('pnl_gross', '<', 0);
-                $gw = (float) $w->sum('pnl_gross');
-                $gl = abs((float) $l->sum('pnl_gross'));
+                $ratios = self::tradeRatios($rows, 'pnl_gross');
+                $ratiosNet = self::tradeRatios($rows, 'pnl_net');
                 $out[] = [
                     'id' => $key,
                     'total' => round($cum, 2),
                     'total_net' => round($cumNet, 2),
                     'fees' => round((float) $rows->sum('pnl_fee'), 2),
                     'trades' => $rows->count(),
-                    'win_rate' => $rows->count() ? round($w->count() / $rows->count() * 100, 1) : null,
-                    'profit_factor' => $gl > 0 ? round($gw / $gl, 2) : null,
+                    'win_rate' => $ratios['win_rate'],
+                    'win_rate_net' => $ratiosNet['win_rate'],
+                    'profit_factor' => $ratios['profit_factor'],
+                    'profit_factor_net' => $ratiosNet['profit_factor'],
                     'curve' => $points,
                 ];
             }

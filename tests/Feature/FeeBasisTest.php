@@ -164,6 +164,47 @@ class FeeBasisTest extends EngineTestCase
         $this->assertEquals(-8.6, $a['quality']['avg_loss']);
     }
 
+    /**
+     * Since 2026-11-30 the pages lead AFTER fees (a switch shows before), so
+     * every strategy figure comes both ways. Trade D won on price and lost
+     * only through its fee: a win before fees, a loss after.
+     *   D  2026-09-14  net −0.20  fee 0.50  → gross +0.30
+     */
+    public function test_every_ratio_also_comes_after_fees_where_a_fee_turns_a_win_into_a_loss(): void
+    {
+        $this->trade(4, 'LTCUSDT', 'ABCD-v1', '2026-09-14 10:00:00', -0.2, 0.5, 'actual');
+
+        $s = $this->getJson('/api/dashboard/summary')->assertOk()->json('summary');
+        $m = $s['metrics'];
+        $this->assertEquals(75.0, $m['win_rate']);          // A, C, D of 4
+        $this->assertEquals(50.0, $m['win_rate_net']);      // A, C of 4
+        $this->assertEquals(6.43, $m['profit_factor']);     // 55.3 / 8.6
+        $this->assertEquals(5.74, $m['profit_factor_net']); // 54.5 / 9.5
+        $this->assertEquals(11.25, $m['expectancy_net']);   // 45.0 / 4
+        $this->assertArrayHasKey('max_drawdown_net', $m);
+        $this->assertArrayHasKey('sharpe_net', $m);
+        $this->assertArrayHasKey('avg_rr_net', $m);
+
+        $ltc = collect($s['by_asset'])->firstWhere('id', 'LTCUSDT');
+        $this->assertEquals([66.7, 33.3], [$ltc['win_rate'], $ltc['win_rate_net']]);
+        $this->assertEquals([2.94, 2.58], [$ltc['profit_factor'], $ltc['profit_factor_net']]);
+
+        $a = $this->getJson('/api/analytics')->assertOk()->json('analytics');
+        $this->assertEquals([3, 1], [$a['quality']['wins'], $a['quality']['losses']]);
+        $this->assertEquals([2, 2], [$a['quality_net']['wins'], $a['quality_net']['losses']]);
+        $this->assertEquals(-9.3, $a['quality_net']['largest_loss']);
+        $this->assertEquals(11.25, $a['quality_net']['expectancy']);
+        $this->assertSame(array_keys($a['risk']), array_keys($a['risk_net']));
+
+        $asset = collect($this->getJson('/api/dashboard/asset-performance')->assertOk()->json('assets'))
+            ->firstWhere('ticker', 'LTCUSDT');
+        $this->assertEquals(66.7, $asset['winrate']);
+        $this->assertEquals(33.3, $asset['net']['winrate']);
+        $this->assertEquals(15.0, $asset['net']['total_pnl']);   // 24.5 − 9.3 − 0.2
+        $this->assertEquals(9.3, $asset['net']['largest_loss']);
+        $this->assertEquals(2, $asset['net']['losses']);
+    }
+
     public function test_asset_performance_curves_are_before_fees_with_net_points(): void
     {
         $assets = $this->getJson('/api/dashboard/asset-performance')->assertOk()->json('assets');

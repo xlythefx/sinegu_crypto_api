@@ -6,6 +6,7 @@ use App\Services\Positions\EntryStreak;
 use App\Services\UserStatsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 
 class DashboardController extends Controller
 {
@@ -51,69 +52,37 @@ class DashboardController extends Controller
 
         // Same account scope as $balance above — see
         // UserStatsService::displayApiKeys().
-        // BASIS: before exchange fees, like the dashboard it sits under; each
-        // asset carries `total_pnl_net` and `fees` for the hover breakdown, and
-        // its curve points `cumulative_net` beside `cumulative`.
+        // BASIS: both. The plain keys are before exchange fees, `net` holds the
+        // same figures after them, and each curve point carries
+        // `cumulative_net` beside `cumulative` — the page leads with whichever
+        // basis its switch is on (after fees by default since 2026-11-30).
         $past = UserStatsService::withFeeBasis($this->stats->pastPositions($accounts));
 
         $assets = [];
         foreach ($past->groupBy('symbol') as $symbol => $trades) {
-            $wins = [];
-            $losses = [];
+            $gross = $this->assetStats($trades, 'pnl_gross');
+            $series = [];
             $cumulative = 0.0;
             $cumulativeNet = 0.0;
-            $peak = 0.0;
-            $maxDrawdown = 0.0;
-            $winStreak = 0;
-            $maxWinStreak = 0;
-            $series = [];
-
             foreach ($trades as $t) {
-                $pnl = (float) $t->pnl_gross;
-                $cumulative += $pnl;
+                $cumulative += (float) $t->pnl_gross;
                 $cumulativeNet += (float) $t->pnl_net;
                 $series[] = [
                     'date' => (string) $t->closed_at,
                     'cumulative' => round($cumulative, 2),
                     'cumulative_net' => round($cumulativeNet, 2),
                 ];
-
-                $peak = max($peak, $cumulative);
-                $maxDrawdown = max($maxDrawdown, $peak - $cumulative);
-
-                if ($pnl > 0) {
-                    $wins[] = $pnl;
-                    $winStreak++;
-                    $maxWinStreak = max($maxWinStreak, $winStreak);
-                } elseif ($pnl < 0) {
-                    $losses[] = abs($pnl);
-                    $winStreak = 0;
-                } else {
-                    $winStreak = 0;
-                }
             }
-
-            $grossWin = array_sum($wins);
-            $grossLoss = array_sum($losses);
-            $count = $trades->count();
 
             $assets[] = [
                 'ticker' => $symbol,
-                'total_trades' => $count,
-                'wins' => count($wins),
-                'losses' => count($losses),
-                'winrate' => $count ? round(count($wins) / $count * 100, 1) : 0,
-                'total_pnl' => round($grossWin - $grossLoss, 2),
+                'total_trades' => $trades->count(),
+                ...$gross,
                 'total_pnl_net' => round($cumulativeNet, 2),
                 'fees' => round((float) $trades->sum('pnl_fee'), 2),
-                // null = no losing trades yet ("Perfect")
-                'profit_factor' => $grossLoss > 0 ? round($grossWin / $grossLoss, 2) : null,
-                'max_drawdown' => round($maxDrawdown, 2),
-                'avg_win' => count($wins) ? round($grossWin / count($wins), 2) : 0,
-                'avg_loss' => count($losses) ? round($grossLoss / count($losses), 2) : 0,
-                'largest_win' => count($wins) ? round(max($wins), 2) : 0,
-                'largest_loss' => count($losses) ? round(max($losses), 2) : 0,
-                'max_win_streak' => $maxWinStreak,
+                // The same figures after exchange fees (2026-11-30): a trade
+                // that won on price and lost through its fee is a loss here.
+                'net' => $this->assetStats($trades, 'pnl_net'),
                 'equity_series' => $series,
             ];
         }
@@ -126,6 +95,59 @@ class DashboardController extends Controller
             'balance' => round($balance, 2),
             'assets' => $assets,
         ]);
+    }
+
+    /**
+     * One asset's trade figures on one basis: `pnl_gross` (before exchange
+     * fees) or `pnl_net` (after). `profit_factor` null = no losing trade yet.
+     *
+     * @return array<string, int|float|null>
+     */
+    private function assetStats(Collection $trades, string $field): array
+    {
+        $wins = [];
+        $losses = [];
+        $cumulative = 0.0;
+        $peak = 0.0;
+        $maxDrawdown = 0.0;
+        $winStreak = 0;
+        $maxWinStreak = 0;
+
+        foreach ($trades as $t) {
+            $pnl = (float) $t->$field;
+            $cumulative += $pnl;
+            $peak = max($peak, $cumulative);
+            $maxDrawdown = max($maxDrawdown, $peak - $cumulative);
+
+            if ($pnl > 0) {
+                $wins[] = $pnl;
+                $winStreak++;
+                $maxWinStreak = max($maxWinStreak, $winStreak);
+            } elseif ($pnl < 0) {
+                $losses[] = abs($pnl);
+                $winStreak = 0;
+            } else {
+                $winStreak = 0;
+            }
+        }
+
+        $won = array_sum($wins);
+        $lost = array_sum($losses);
+        $count = $trades->count();
+
+        return [
+            'wins' => count($wins),
+            'losses' => count($losses),
+            'winrate' => $count ? round(count($wins) / $count * 100, 1) : 0,
+            'total_pnl' => round($won - $lost, 2),
+            'profit_factor' => $lost > 0 ? round($won / $lost, 2) : null,
+            'max_drawdown' => round($maxDrawdown, 2),
+            'avg_win' => count($wins) ? round($won / count($wins), 2) : 0,
+            'avg_loss' => count($losses) ? round($lost / count($losses), 2) : 0,
+            'largest_win' => count($wins) ? round(max($wins), 2) : 0,
+            'largest_loss' => count($losses) ? round(max($losses), 2) : 0,
+            'max_win_streak' => $maxWinStreak,
+        ];
     }
 
     /**

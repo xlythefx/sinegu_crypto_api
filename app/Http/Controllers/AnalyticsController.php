@@ -309,117 +309,15 @@ class AnalyticsController extends Controller
             'recent' => $recentFlows,
         ];
 
-        // ---- Trade quality (before fees) -----------------------------
-        $wins = $past->where('pnl_gross', '>', 0);
-        $losses = $past->where('pnl_gross', '<', 0);
-        $grossWin = (float) $wins->sum('pnl_gross');
-        $grossLoss = abs((float) $losses->sum('pnl_gross'));
-        $tradeCount = $past->count();
-
-        $quality = [
-            'wins' => $wins->count(),
-            'losses' => $losses->count(),
-            'win_rate' => $tradeCount ? round($wins->count() / $tradeCount * 100, 2) : 0.0,
-            'profit_factor' => $grossLoss > 0 ? round($grossWin / $grossLoss, 2) : null,
-            'avg_win' => $wins->count() ? round($grossWin / $wins->count(), 2) : 0.0,
-            'avg_loss' => $losses->count() ? round(-$grossLoss / $losses->count(), 2) : 0.0,
-            'largest_win' => $tradeCount ? round(max(0.0, (float) $past->max('pnl_gross')), 2) : 0.0,
-            'largest_loss' => $tradeCount ? round(min(0.0, (float) $past->min('pnl_gross')), 2) : 0.0,
-            'expectancy' => $tradeCount ? round($totalRealized / $tradeCount, 2) : 0.0,
-        ];
-
-        // ---- Risk: drawdown on the cumulative daily P&L curve ---------
-        // Curve seeded at baseline, then one point per trading day.
-        $equity = $baseline;
-        $peak = $baseline;
-        $maxDrawdownAbs = 0.0;
-        $peakAtMaxDrawdown = $baseline;
-        foreach ($dailyPnl as $pnl) {
-            $equity += $pnl;
-            if ($equity > $peak) {
-                $peak = $equity;
-            }
-            $drawdown = $peak - $equity;
-            if ($drawdown > $maxDrawdownAbs) {
-                $maxDrawdownAbs = $drawdown;
-                $peakAtMaxDrawdown = $peak;
-            }
-        }
-        $maxDrawdownPct = $peakAtMaxDrawdown > 0
-            ? round($maxDrawdownAbs / $peakAtMaxDrawdown * 100, 2)
-            : null;
-
-        // Streaks: longest runs of consecutive winning / losing days.
-        $streaks = $this->stats->dayStreaks($dailyPnl);
-        $bestStreak = $streaks['max_win_streak_days'];
-        $worstStreak = $streaks['max_loss_streak_days'];
-
-        // ---- Risk: return-based ratios (daily fractional returns) -----
-        // Reuse the same daily P&L series (ascending). Walk an equity
-        // curve seeded at baseline; each day's return is pnl / equity
-        // *before* that day's P&L is applied. Days where equity <= 0 are
-        // skipped (no meaningful return when underwater / no capital).
-        $returns = [];
-        $equityR = $baseline;
-        foreach ($dailyPnl as $pnl) {
-            if ($equityR > 0) {
-                $returns[] = $pnl / $equityR;
-            }
-            $equityR += $pnl;
-        }
-
-        $n = count($returns);
-        $annualize = sqrt(252);
-
-        $volatility = null;
-        $sharpe = null;
-        $sortino = null;
-        $riskScore = null;
-
-        if ($n >= 2) {
-            $mean = array_sum($returns) / $n;
-
-            // Sample standard deviation (denominator n-1).
-            $sumSq = 0.0;
-            foreach ($returns as $r) {
-                $sumSq += ($r - $mean) ** 2;
-            }
-            $sd = sqrt($sumSq / ($n - 1));
-
-            if ($sd > 0) {
-                $volatility = round($sd * $annualize * 100, 2);
-                $sharpe = round(($mean / $sd) * $annualize, 2);
-            }
-
-            // Downside deviation: sqrt( sum(min(r,0)^2) / n ). No losing
-            // days => 0 => Sortino undefined (null, not infinite).
-            $downSq = 0.0;
-            foreach ($returns as $r) {
-                $downSq += (min($r, 0.0)) ** 2;
-            }
-            $downsideDev = sqrt($downSq / $n);
-            if ($downsideDev > 0) {
-                $sortino = round(($mean / $downsideDev) * $annualize, 2);
-            }
-
-            // Composite 0-100 heuristic (higher = better): centred at 55,
-            // rewards Sharpe, penalises drawdown depth. Clamped to [0,100].
-            if ($sharpe !== null) {
-                $rawScore = 55 + 12 * $sharpe - 0.4 * abs($maxDrawdownPct ?? 0);
-                $riskScore = round(max(0.0, min(100.0, $rawScore)), 2);
-            }
-        }
-
-        $risk = [
-            'max_drawdown_abs' => round($maxDrawdownAbs, 2),
-            'max_drawdown_pct' => $maxDrawdownPct,
-            'best_streak' => $bestStreak,
-            'worst_streak' => $worstStreak,
-            'volatility' => $volatility,
-            'sharpe' => $sharpe,
-            'sortino' => $sortino,
-            'risk_score' => $riskScore,
-        ];
+        // ---- Trade quality + risk, on both bases -----------------------
+        // Before fees under the plain keys, after fees under `*_net`: the page
+        // leads with whichever basis its switch is on (after fees by default
+        // since 2026-11-30). A trade that won on price and lost only through
+        // its fee is a win on one basis and a loss on the other.
+        $quality = $this->quality($past, 'pnl_gross');
+        $qualityNet = $this->quality($past, 'pnl_net');
+        $risk = $this->risk($dailyPnl, $baseline);
+        $riskNet = $this->risk($dailyPnlNet, $baseline);
 
         return response()->json([
             'success' => true,
@@ -468,9 +366,136 @@ class AnalyticsController extends Controller
                 'by_exchange' => $byExchange,
                 'flows' => $flows,
                 'quality' => $quality,
+                'quality_net' => $qualityNet,
                 'risk' => $risk,
+                'risk_net' => $riskNet,
             ],
         ]);
+    }
+
+    /**
+     * Win / loss figures of the closed trades in view on one basis:
+     * `pnl_gross` (before exchange fees) or `pnl_net` (after).
+     *
+     * @return array<string, int|float|null>
+     */
+    private function quality(Collection $past, string $field): array
+    {
+        $wins = $past->where($field, '>', 0);
+        $losses = $past->where($field, '<', 0);
+        $won = (float) $wins->sum($field);
+        $lost = abs((float) $losses->sum($field));
+        $count = $past->count();
+
+        return [
+            'wins' => $wins->count(),
+            'losses' => $losses->count(),
+            'win_rate' => $count ? round($wins->count() / $count * 100, 2) : 0.0,
+            'profit_factor' => $lost > 0 ? round($won / $lost, 2) : null,
+            'avg_win' => $wins->count() ? round($won / $wins->count(), 2) : 0.0,
+            'avg_loss' => $losses->count() ? round(-$lost / $losses->count(), 2) : 0.0,
+            'largest_win' => $count ? round(max(0.0, (float) $past->max($field)), 2) : 0.0,
+            'largest_loss' => $count ? round(min(0.0, (float) $past->min($field)), 2) : 0.0,
+            'expectancy' => $count ? round((float) $past->sum($field) / $count, 2) : 0.0,
+        ];
+    }
+
+    /**
+     * Drawdown, day streaks and the return-based ratios of one daily P&L
+     * series (ascending by day) — the before-fees or the after-fees one.
+     *
+     * @param  Collection<string, float>  $dailyPnl
+     * @return array<string, int|float|null>
+     */
+    private function risk(Collection $dailyPnl, float $baseline): array
+    {
+        // Drawdown on the cumulative daily P&L curve, seeded at baseline.
+        $equity = $baseline;
+        $peak = $baseline;
+        $maxDrawdownAbs = 0.0;
+        $peakAtMaxDrawdown = $baseline;
+        foreach ($dailyPnl as $pnl) {
+            $equity += $pnl;
+            if ($equity > $peak) {
+                $peak = $equity;
+            }
+            $drawdown = $peak - $equity;
+            if ($drawdown > $maxDrawdownAbs) {
+                $maxDrawdownAbs = $drawdown;
+                $peakAtMaxDrawdown = $peak;
+            }
+        }
+        $maxDrawdownPct = $peakAtMaxDrawdown > 0
+            ? round($maxDrawdownAbs / $peakAtMaxDrawdown * 100, 2)
+            : null;
+
+        // Streaks: longest runs of consecutive winning / losing days.
+        $streaks = $this->stats->dayStreaks($dailyPnl);
+
+        // Return-based ratios from daily fractional returns: walk an equity
+        // curve seeded at baseline; each day's return is pnl / equity BEFORE
+        // that day's P&L. Days with equity <= 0 are skipped (no meaningful
+        // return when underwater / no capital).
+        $returns = [];
+        $equityR = $baseline;
+        foreach ($dailyPnl as $pnl) {
+            if ($equityR > 0) {
+                $returns[] = $pnl / $equityR;
+            }
+            $equityR += $pnl;
+        }
+
+        $n = count($returns);
+        $annualize = sqrt(252);
+        $volatility = null;
+        $sharpe = null;
+        $sortino = null;
+        $riskScore = null;
+
+        if ($n >= 2) {
+            $mean = array_sum($returns) / $n;
+
+            // Sample standard deviation (denominator n-1).
+            $sumSq = 0.0;
+            foreach ($returns as $r) {
+                $sumSq += ($r - $mean) ** 2;
+            }
+            $sd = sqrt($sumSq / ($n - 1));
+
+            if ($sd > 0) {
+                $volatility = round($sd * $annualize * 100, 2);
+                $sharpe = round(($mean / $sd) * $annualize, 2);
+            }
+
+            // Downside deviation: sqrt( sum(min(r,0)^2) / n ). No losing
+            // days => 0 => Sortino undefined (null, not infinite).
+            $downSq = 0.0;
+            foreach ($returns as $r) {
+                $downSq += (min($r, 0.0)) ** 2;
+            }
+            $downsideDev = sqrt($downSq / $n);
+            if ($downsideDev > 0) {
+                $sortino = round(($mean / $downsideDev) * $annualize, 2);
+            }
+
+            // Composite 0-100 heuristic (higher = better): centred at 55,
+            // rewards Sharpe, penalises drawdown depth. Clamped to [0,100].
+            if ($sharpe !== null) {
+                $rawScore = 55 + 12 * $sharpe - 0.4 * abs($maxDrawdownPct ?? 0);
+                $riskScore = round(max(0.0, min(100.0, $rawScore)), 2);
+            }
+        }
+
+        return [
+            'max_drawdown_abs' => round($maxDrawdownAbs, 2),
+            'max_drawdown_pct' => $maxDrawdownPct,
+            'best_streak' => $streaks['max_win_streak_days'],
+            'worst_streak' => $streaks['max_loss_streak_days'],
+            'volatility' => $volatility,
+            'sharpe' => $sharpe,
+            'sortino' => $sortino,
+            'risk_score' => $riskScore,
+        ];
     }
 
     /* ================= Filter-input parsing ============================
