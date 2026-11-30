@@ -898,7 +898,7 @@ class AdminInsights
     }
 
     /** Sub-master accounts (type = submaster), real money only — the sub-master feed's accounts. */
-    private function submasterAccounts(): Collection
+    public function submasterAccounts(): Collection
     {
         $ids = UserCredential::where('type', UserCredential::SUBMASTER)->pluck('uni_id')->flip();
 

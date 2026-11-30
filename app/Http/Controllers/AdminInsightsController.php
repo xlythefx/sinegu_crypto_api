@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Middleware\EnsureStaff;
 use App\Services\Admin\AdminInsights;
 use App\Services\Admin\MasterComparison;
+use App\Services\Admin\MonthlyEarnings;
 use App\Services\Exchanges\ExchangeSchema;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -132,6 +133,25 @@ class AdminInsightsController extends Controller
         return $this->answer(
             'vs-master:'.($exchange ?? 'all').':'.$from.':'.$to,
             fn () => $comparison->compare($exchange, $from, $to),
+        );
+    }
+
+    /**
+     * GET /admin/insights/monthly-earnings?exchange= — every owner's P&L and %
+     * per calendar month since their first trade (MonthlyEarnings). Full
+     * admins only: names, dollars and balances, like Customers vs master.
+     */
+    public function monthlyEarnings(Request $request, MonthlyEarnings $earnings): JsonResponse
+    {
+        $exchange = $request->query('exchange');
+        if ($exchange !== null && $exchange !== '' && $exchange !== 'all' && ! ExchangeSchema::isSupported($exchange)) {
+            return response()->json(['success' => false, 'error' => 'EXCHANGE_NOT_SUPPORTED'], 400);
+        }
+        $exchange = in_array($exchange, [null, '', 'all'], true) ? null : $exchange;
+
+        return $this->answer(
+            'monthly-earnings:'.($exchange ?? 'all'),
+            fn () => $earnings->table($exchange),
         );
     }
 

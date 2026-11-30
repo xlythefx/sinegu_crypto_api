@@ -457,6 +457,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // beside the master's — full admins only, like Customers / Money.
         Route::get('/insights/vs-master', [AdminInsightsController::class, 'vsMaster']);
         Route::get('/insights/vs-master/{uniId}', [AdminInsightsController::class, 'vsMasterCustomer']);
+        // Monthly earnings (2026-11-30): every owner's P&L and % per month —
+        // names and dollars, full admins only like the two above.
+        Route::get('/insights/monthly-earnings', [AdminInsightsController::class, 'monthlyEarnings']);
         Route::put('/users/{uniId}', [AdminUserController::class, 'update']);
         Route::delete('/users/{uniId}', [AdminUserController::class, 'destroy']);
         Route::post('/users/{uniId}/refresh', [AdminUserController::class, 'refresh'])->middleware('throttle:10,1');
