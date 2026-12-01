@@ -21,8 +21,8 @@ use Illuminate\Support\Collection;
  * sense here"): the table first added up the P&L calendar's daily % (each
  * day on the money in the account that day). That is right per dollar, but
  * when a lot of money moves in a month it can point the other way from the
- * dollars — the master's October read +0.95% beside −$124 (gains on ~13.5k
- * before a deposit, losses on ~17.5k after it). P&L ÷ average balance always
+ * dollars — the master's October read +0.95% beside −$124 (gains made
+ * before a deposit, losses on more money after it). P&L ÷ average balance always
  * has the $'s sign, and anyone can check it by hand from the two numbers the
  * cell shows. The calendar, Period Return and Customers vs Master keep the
  * daily method; this table says which one it uses.
