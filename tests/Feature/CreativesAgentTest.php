@@ -264,7 +264,7 @@ class CreativesAgentTest extends EngineTestCase
     }
 
     /**
-     * The master's published track record — three Manila days, chained 6.03%.
+     * The master's published track record — three UTC days, added: 6.00%.
      * Its private side (name, email, account name, balance, $ P&L) must never
      * reach the model.
      */
@@ -1276,7 +1276,7 @@ class CreativesAgentTest extends EngineTestCase
 
         // get_week_results: "any" / "" = everything; daily figures; per-coin share of capital.
         $week = $content(0)['performance'];
-        $this->assertSame([7, 6.03, 'any', null], [$week['days'], $week['return_pct'], $week['exchange'], $week['coin']]);
+        $this->assertEquals([7, 6.0, 'any', null], [$week['days'], $week['return_pct'], $week['exchange'], $week['coin']]);
         $this->assertEquals([
             ['date' => '2026-11-10', 'pct' => 2.0, 'trades' => 1],
             ['date' => '2026-11-11', 'pct' => -1.0, 'trades' => 1],
@@ -1286,12 +1286,12 @@ class CreativesAgentTest extends EngineTestCase
         $this->assertArrayNotHasKey('share_pct', $week['top_coins'][0]);
         // One exchange, one coin ("LTC" is LTCUSDT): only its trades, over the whole capital.
         $ltc = $content(1)['performance'];
-        // The coin's record walks the deposits plus that coin's own P&L (the
-        // public ?symbols= rule): 10 Nov 20.00 / 1000 = 2%, 12 Nov 50.49 / 1020
-        // = 4.95%; chained 1.02 × 1.0495 = 1.07049 → 7.05 — and the same
-        // figure the public route publishes for that slice.
-        $this->assertSame(['binance', 'LTCUSDT', 2, 7.05], [$ltc['exchange'], $ltc['coin'], $ltc['trading_days'], $ltc['return_pct']]);
-        $this->assertEquals([2.0, 4.95], array_column($ltc['daily'], 'pct'));
+        // The coin's days are measured on the money the account really held
+        // (every trade walks it, the public ?symbols= rule since 2026-12-01):
+        // 10 Nov 20.00 / 1000 = 2%, 12 Nov 50.49 / 1009.80 = 5%; added = 7 —
+        // and the same figure the public route publishes for that slice.
+        $this->assertEquals(['binance', 'LTCUSDT', 2, 7.0], [$ltc['exchange'], $ltc['coin'], $ltc['trading_days'], $ltc['return_pct']]);
+        $this->assertEquals([2.0, 5.0], array_column($ltc['daily'], 'pct'));
         $published = $this->getJson('/api/public/track-record/binance?symbols=LTCUSDT')->assertOk()->json('series');
         $this->assertEquals(array_map(fn ($p) => round($p['pct'], 2), $published), array_column($ltc['daily'], 'pct'));
         $this->assertSame(['2026-11-10', '2026-11-12'], array_column($ltc['daily'], 'date'));

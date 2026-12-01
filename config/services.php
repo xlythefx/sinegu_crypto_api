@@ -172,12 +172,10 @@ return [
     ],
 
     'track_record' => [
-        // The calendar the PUBLISHED track record buckets its days in. Rows are
-        // stored in UTC; this decides where "a day" starts and ends for the
-        // landing-page chart AND the Telegram recaps (the engine reads it off
-        // the payload), so the two can never disagree about which day a trade
-        // belongs to. The team and the audience run on Manila time, and a
-        // "today" recap that ended at 08:00 local was the complaint.
+        // Since 2026-12-01 the PUBLISHED track record is in UTC days, like
+        // every % on the platform (PublicStatsController::TIMEZONE, fixed in
+        // code so no box can flip it). This key only dates the Creatives
+        // weekly-recap plan on the team's calendar.
         'timezone' => env('TRACK_RECORD_TIMEZONE', 'Asia/Manila'),
     ],
 

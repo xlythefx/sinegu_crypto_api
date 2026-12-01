@@ -57,10 +57,17 @@ class DashboardController extends Controller
         // `cumulative_net` beside `cumulative` — the page leads with whichever
         // basis its switch is on (after fees by default since 2026-11-30).
         $past = UserStatsService::withFeeBasis($this->stats->pastPositions($accounts));
+        // Stamps every trade's share of its day's % (ReturnCalculator): a
+        // coin's return is its trades' shares added, so the coins add up to
+        // the account's return (2026-12-01; it was P&L over today's balance).
+        UserStatsService::dailyReturns($past, $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS), $accounts);
+        $share = fn (Collection $trades, string $field) => round(
+            (float) $trades->sum(fn ($t) => (float) ($t->$field ?? 0.0)), 2,
+        );
 
         $assets = [];
         foreach ($past->groupBy('symbol') as $symbol => $trades) {
-            $gross = $this->assetStats($trades, 'pnl_gross');
+            $gross = $this->assetStats($trades, 'pnl_gross') + ['return_pct' => $share($trades, 'day_share_gross')];
             $series = [];
             $cumulative = 0.0;
             $cumulativeNet = 0.0;
@@ -82,7 +89,7 @@ class DashboardController extends Controller
                 'fees' => round((float) $trades->sum('pnl_fee'), 2),
                 // The same figures after exchange fees (2026-11-30): a trade
                 // that won on price and lost through its fee is a loss here.
-                'net' => $this->assetStats($trades, 'pnl_net'),
+                'net' => $this->assetStats($trades, 'pnl_net') + ['return_pct' => $share($trades, 'day_share')],
                 'equity_series' => $series,
             ];
         }
@@ -213,19 +220,29 @@ class DashboardController extends Controller
             return $exchange;
         }
 
-        $rows = $this->stats->pastPositions(
-            $this->stats->displayAccounts($request->user()->uni_id, $exchange),
+        $accounts = $this->stats->displayAccounts($request->user()->uni_id, $exchange);
+        $rows = UserStatsService::withFeeBasis($this->stats->pastPositions(
+            $accounts,
             [
                 'id', 'api_key', 'symbol', 'position_side', 'position_amt',
                 'entry_price', 'exit_price', 'realized_pnl', 'exchange_fee', 'fee_source',
-                'side', 'order_id', 'closed_at', 'strategy',
+                'side', 'order_id', 'closed_at', 'strategy', 'entry_balance',
                 ...EntryStreak::COLUMNS,
             ],
-        )->map(function (object $row) {
+        ));
+        // Stamps what each trade added to its day's % (ReturnCalculator), the
+        // figure the table prints beside its P&L — so the trades in view add
+        // up to the Total Return — never P&L over deposits (2026-12-01).
+        UserStatsService::dailyReturns($rows, $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS), $accounts);
+
+        $rows = $rows->map(function (object $row) {
             // A customer reads whether a streak set the size and which way —
             // never the sizes themselves (base_size and the ladder stay staff-only).
             $row->streak = EntryStreak::forCustomer($row);
-            foreach (EntryStreak::COLUMNS as $col) {
+            $row->pct = isset($row->day_share) ? round($row->day_share, 2) : null;
+            $row->pct_gross = isset($row->day_share_gross) ? round($row->day_share_gross, 2) : null;
+            foreach ([...EntryStreak::COLUMNS, 'entry_balance', 'pnl_net', 'pnl_fee', 'fee_known', 'pnl_gross',
+                'trade_pct', 'trade_pct_gross', 'day_share', 'day_share_gross'] as $col) {
                 unset($row->$col);
             }
 

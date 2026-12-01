@@ -64,8 +64,7 @@ class MaxDrawdownTest extends TestCase
 
     public function test_no_capital_base_yields_no_drawdown_rather_than_a_division(): void
     {
-        // pct_base falls back to max(equity, 1), so this is the degenerate
-        // account: nothing funded, nothing to measure against.
+        // The degenerate account: nothing funded, nothing to measure against.
         $this->assertSame(0.0, UserStatsService::maxDrawdownPct([-50.0], 0.0));
         $this->assertSame(0.0, UserStatsService::maxDrawdownPct([], 1000.0));
     }

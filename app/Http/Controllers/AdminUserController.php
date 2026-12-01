@@ -282,7 +282,14 @@ class AdminUserController extends Controller
 
         $flow = $this->stats->capitalFlow($uniId, $exchange);
         $netDeposits = $flow['net_flow'];
-        $pctBase = $netDeposits > 0 ? $netDeposits : max($equity, 1);
+
+        // The % beside the dollars: ReturnCalculator's days added — the same
+        // figures the user's own dashboard shows (2026-12-01).
+        $returns = UserStatsService::periodReturns(UserStatsService::dailyReturns(
+            UserStatsService::withFeeBasis($this->stats->pastPositions($accounts, UserStatsService::DAY_TRADE_COLUMNS)),
+            $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS),
+            $accounts,
+        ));
 
         // Same HWM the user dashboard shows: never below current equity.
         // Invoices are already per exchange (the unified table's
@@ -316,7 +323,7 @@ class AdminUserController extends Controller
             'total_pnl' => round($realized + $unrealized, 2),
             'equity' => round($equity, 2),
             'net_deposits' => round($netDeposits, 2),
-            'pct_base' => round($pctBase, 2),
+            'returns' => $returns,
             'hwm' => round($hwm, 2),
             'metrics' => [
                 'total_trades' => $tradeCount,
@@ -393,6 +400,22 @@ class AdminUserController extends Controller
         $positions = collect();
         $trades = collect();
 
+        // What each closed trade added to its day's % (ReturnCalculator: P&L
+        // over the balance it was sized on, scaled by its account's share of
+        // the money when several are in view), over every account this user
+        // ever had in scope — so the trades listed add up to their return.
+        $accounts = $this->stats->allAccounts($uniId)
+            ->filter(fn ($a) => in_array($a->exchange, UserStatsService::exchanges($exchange), true))
+            ->values();
+        $own = UserStatsService::withFeeBasis($this->stats->pastPositions(
+            $accounts, ['id', 'api_key', 'realized_pnl', 'exchange_fee', 'entry_balance', 'closed_at', 'position_amt', 'exit_price'],
+        ));
+        UserStatsService::dailyReturns($own, $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS), $accounts);
+        $tradePct = [];
+        foreach ($own as $t) {
+            $tradePct[$t->exchange.':'.$t->id] = [$t->day_share ?? null, $t->day_share_gross ?? null];
+        }
+
         foreach (UserStatsService::exchanges($exchange) as $ex) {
             $schema = ExchangeSchema::for($ex);
             $broker = $schema->brokerLabel;
@@ -455,6 +478,10 @@ class AdminUserController extends Controller
                 'position_amt' => (float) $t->position_amt,
                 // bot | outside | null (not judged) — App\Services\Positions\CloseSource.
                 'close_source' => $t->close_source,
+                // What this trade added to its day's %, after / before fees
+                // (null = no balance on record).
+                'pct' => isset($tradePct["{$ex}:{$t->id}"][0]) ? round($tradePct["{$ex}:{$t->id}"][0], 2) : null,
+                'pct_gross' => isset($tradePct["{$ex}:{$t->id}"][1]) ? round($tradePct["{$ex}:{$t->id}"][1], 2) : null,
                 // Streak sizing at entry, every figure (null = normal size).
                 'streak' => EntryStreak::forStaff($t),
                 'broker' => $broker,

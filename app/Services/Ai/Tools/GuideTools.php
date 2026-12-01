@@ -130,8 +130,12 @@ final class GuideTools implements Toolset
             ],
             'time' => [
                 'zone' => 'Every date and time is UTC unless a tool says otherwise. "Today" is the UTC day.',
-                'public_recaps' => 'The public Telegram recaps and the website\'s track record use Manila calendar days (UTC+8), '
-                    .'so their daily figures can differ from a UTC-day total.',
+                'public_recaps' => 'Since 1 Dec 2026 the public Telegram recaps and the website\'s track record use UTC days '
+                    .'too, like every screen.',
+                'return_percent' => 'Every return % is ONE computation: each closed trade\'s profit after fees over the balance '
+                    .'the bot sized it on, added up per UTC day; a week, month or year is its days ADDED (never compounded). '
+                    .'A withdrawal never moves a %. In a month with a big deposit or withdrawal the % can point the other way '
+                    .'from the dollars; quote both.',
                 'history' => 'Signal log since late July 2026; asset change history since 14 Oct 2026; signal delivery timing '
                     .'since 25 Oct 2026.',
             ],

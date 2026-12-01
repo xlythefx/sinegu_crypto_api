@@ -106,11 +106,12 @@ Schedule::command('positions:classify-closes')->cron('3-59/5 * * * *')->withoutO
 Schedule::command('creatives:poll --for=100 --every=30')->cron('1-59/2 * * * *')->withoutOverlapping(5)->runInBackground();
 
 // Admin → Creatives' AI writer drafts the weekly recap post (an `idea` plan for
-// the coming Monday) from the published track record — Saturdays 00:15 MANILA,
-// just after the Friday 23:55 Telegram weekly recap of the same 7 days. One per
-// week (a re-run skips), within the monthly cap, and only while a full admin
-// leaves the "weekly recap" switch on.
-Schedule::command('creatives:weekly-recap')->saturdays()->at('00:15')->timezone('Asia/Manila')->withoutOverlapping(30);
+// the coming Monday) from the published track record — Saturdays 00:20 UTC,
+// just after the 00:15 UTC Telegram weekly recap of the same 7 UTC days
+// (Sat–Fri; every % is on UTC days since 2026-12-01). One per week (a re-run
+// skips), within the monthly cap, and only while a full admin leaves the
+// "weekly recap" switch on.
+Schedule::command('creatives:weekly-recap')->saturdays()->at('00:20')->timezone('UTC')->withoutOverlapping(30);
 
 // Admin → Creatives' chat agent keeps only the current conversation: a chat
 // idle for 7 days is deleted with its messages and jobs. Nothing is lost —

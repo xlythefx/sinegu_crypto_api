@@ -103,7 +103,11 @@ class DashboardExchangeFilterTest extends EngineTestCase
         $this->assertEquals(1515, $s['equity']);            // 1000+10 + 500+5
         $this->assertEquals(47, $s['realized_pnl']);         // 40 + 7
         $this->assertEquals(150, $s['net_deposits']);        // 100 + 50
-        $this->assertEquals(1650, $s['pct_base']);           // 1500 initial + 150
+        // ReturnCalculator, both accounts by the money each held: 6/1 Binance
+        // +40 on 1,100 = 3.636% × 1,100/1,650 = 2.42; 6/2 MEXC +7 on 550 =
+        // 1.273% × 550/1,689.89 (Binance's 1,140 less a 0.11 estimated fee) = 0.41.
+        $this->assertEquals(2.83, $s['returns']['all']['pct']);
+        $this->assertArrayNotHasKey('pct_base', $s);
         $this->assertSame(['Binance', 'Bybit', 'MEXC'], array_column($s['commissions']['rows'], 'exchange'));
         $this->assertSame(['BTCUSDT', 'ETHUSDT'], collect($s['by_asset'])->pluck('id')->sort()->values()->all());
     }
@@ -118,7 +122,7 @@ class DashboardExchangeFilterTest extends EngineTestCase
         $this->assertEquals(505, $s['equity']);
         $this->assertEquals(7, $s['realized_pnl']);
         $this->assertEquals(50, $s['net_deposits']);
-        $this->assertEquals(550, $s['pct_base']);
+        $this->assertEquals(1.27, $s['returns']['all']['pct']);   // 7 on 550
         $this->assertSame(1, $s['metrics']['trades']);
         $this->assertSame(['MEXC'], array_column($s['commissions']['rows'], 'exchange'));
         $this->assertSame(['BTCUSDT'], array_column($s['by_asset'], 'id'));
@@ -211,5 +215,22 @@ class DashboardExchangeFilterTest extends EngineTestCase
 
         $this->assertEquals(40, $this->summary('?exchange=binance')['realized_pnl']);
         $this->assertEquals(47, $this->summary()['realized_pnl']);
+    }
+
+    /** Each closed trade carries what it added to its day's %, so the
+     *  trades listed add up to the Total Return beside them. */
+    public function test_closed_trades_carry_their_share_of_the_return(): void
+    {
+        $rows = collect($this->getJson('/api/binance/past-positions')->assertOk()->json('positions'))->keyBy('symbol');
+
+        $this->assertEquals(2.42, $rows['ETHUSDT']['pct']);   // 3.636% × Binance's 1,100 of the 1,650
+        $this->assertEquals(0.41, $rows['BTCUSDT']['pct']);   // 1.273% × MEXC's 550 of the 1,689.89
+        $this->assertEquals(2.83, $this->summary()['returns']['all']['pct']);   // the two added
+
+        // One venue in view: the share IS the trade's own %.
+        $one = collect($this->getJson('/api/binance/past-positions?exchange=binance')->assertOk()->json('positions'));
+        $this->assertEquals(3.64, $one->firstWhere('symbol', 'ETHUSDT')['pct']);
+        $this->assertArrayNotHasKey('day_share', $rows['ETHUSDT']);
+        $this->assertArrayNotHasKey('entry_balance', $rows['ETHUSDT']);
     }
 }

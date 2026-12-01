@@ -13,9 +13,8 @@ use Illuminate\Support\Facades\DB;
  *  - the entry tag keeps a size-weighted average over a stack's entries, and
  *    a first entry starts it over (a stale tag never mixes in);
  *  - the close stores it and a later poller sync never erases it;
- *  - a day's % adds each trade's P&L over its own balance when ONE account's
- *    money is in view, and reads exactly as before when no trade has one or
- *    several accounts are pooled;
+ *  - a day's % adds each trade's P&L over its own balance; several accounts
+ *    count by the money each held that day (ReturnCalculator);
  *  - the backfill takes it from the Signal Log.
  */
 class EntryBalanceTest extends EngineTestCase
@@ -74,10 +73,10 @@ class EntryBalanceTest extends EngineTestCase
         $this->assertEqualsWithDelta(9066.65, (float) DB::table('binance_pastpositions')->where('order_id', 77)->value('entry_balance'), 0.0001);
     }
 
-    private static function trade(string $apiKey, string $closedAt, float $net, ?float $entryBalance): object
+    private static function trade(string $apiKey, string $closedAt, float $net, ?float $entryBalance, string $exchange = 'binance'): object
     {
         return (object) [
-            'api_key' => $apiKey, 'exchange' => 'binance', 'closed_at' => $closedAt, 'position_amt' => 10,
+            'api_key' => $apiKey, 'exchange' => $exchange, 'closed_at' => $closedAt, 'position_amt' => 10,
             'exit_price' => 1, 'realized_pnl' => $net, 'exchange_fee' => 0.0, 'entry_balance' => $entryBalance,
         ];
     }
@@ -92,7 +91,7 @@ class EntryBalanceTest extends EngineTestCase
             self::trade('K1', '2026-11-20 06:00:00', 170, 17000),
             self::trade('K1', '2026-11-21 06:00:00', 85, 17000),
         ]));
-        $flows = ['2026-11-20' => -8000.0];
+        $flows = collect([(object) ['api_key' => 'K1', 'exchange' => 'binance', 'type' => 'WITHDRAWAL', 'amount' => 8000, 'created_at' => '2026-11-20 12:00:00']]);
 
         $days = UserStatsService::dailyReturns($trades, $flows, $accounts);
         $this->assertSame(1.0, $days['2026-11-20']['pct']);
@@ -108,17 +107,17 @@ class EntryBalanceTest extends EngineTestCase
         $this->assertSame(round(85 / 9170 * 100, 2), $old['2026-11-21']['pct']);
     }
 
-    public function test_pooled_accounts_keep_the_pooled_day_start(): void
+    public function test_pooled_accounts_count_by_the_money_each_held(): void
     {
         $accounts = collect([
             (object) ['api_key' => 'K1', 'initial_deposit' => 9000, 'balance' => 9000, 'exchange' => 'binance'],
             (object) ['api_key' => 'K2', 'initial_deposit' => 1000, 'balance' => 1000, 'exchange' => 'mexc'],
         ]);
         $trades = UserStatsService::withFeeBasis(collect([
-            self::trade('K2', '2026-11-20 06:00:00', 10, 1000), // 1% of K2, 0.1% of the pool
+            self::trade('K2', '2026-11-20 06:00:00', 10, 1000, 'mexc'), // 1% of K2, 0.1% of the pool
         ]));
 
-        $days = UserStatsService::dailyReturns($trades, [], $accounts);
+        $days = UserStatsService::dailyReturns($trades, collect(), $accounts);
         $this->assertSame(0.1, $days['2026-11-20']['pct']);
     }
 

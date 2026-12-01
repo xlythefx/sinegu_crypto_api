@@ -92,9 +92,12 @@ class AnalyticsFiltersTest extends EngineTestCase
         $a = $this->analytics();
 
         $this->assertEquals(140, $a['total_realized']);
-        // realized 140 + unrealized 50, over 1000 deposited
+        // realized 140 + unrealized 50
         $this->assertEquals(190, $a['total_return_abs']);
-        $this->assertEquals(19, $a['total_return_pct']);
+        // Every % comes from ReturnCalculator (2026-12-01); the lifetime-base
+        // percentages are gone.
+        $this->assertArrayNotHasKey('total_return_pct', $a);
+        $this->assertArrayNotHasKey('return_on_deposit', $a);
         $this->assertFalse($a['filters']['filtered']);
         $this->assertSame(4, $a['trading_days']);
     }
@@ -221,67 +224,6 @@ class AnalyticsFiltersTest extends EngineTestCase
         // open positions carry no strategy tag and cannot be attributed to a
         // chip selection, so the headline becomes filtered realized only
         $this->assertEquals(180, $a['total_return_abs']);
-        $this->assertEquals(18, $a['total_return_pct']);
-    }
-
-    /* ============ return on deposit ============ */
-
-    public function test_return_on_deposit_is_realized_over_deposits(): void
-    {
-        $this->seedTrades();
-
-        $rod = $this->analytics()['return_on_deposit'];
-
-        $this->assertEquals(14, $rod['pct']);
-        $this->assertEquals(140, $rod['realized']);
-        $this->assertEquals(1000, $rod['deposits']);
-        $this->assertSame(4, $rod['trades']);
-    }
-
-    public function test_return_on_deposit_ignores_withdrawals(): void
-    {
-        $this->seedTrades();
-        $this->transaction(400, 'WITHDRAWAL');
-
-        $rod = $this->analytics()['return_on_deposit'];
-
-        // denominator stays the 1000 paid in, not the 600 net
-        $this->assertEquals(1000, $rod['deposits']);
-        $this->assertEquals(14, $rod['pct']);
-    }
-
-    public function test_return_on_deposit_ignores_the_date_range(): void
-    {
-        $this->seedTrades();
-
-        $a = $this->analytics(['from' => '2026-02-01', 'to' => '2026-03-31']);
-
-        // a deposit is a lifetime concept, so this card stays all-time even
-        // though every other metric on the page narrowed
-        $this->assertEquals(20, $a['total_realized']);
-        $this->assertEquals(14, $a['return_on_deposit']['pct']);
-        $this->assertSame(4, $a['return_on_deposit']['trades']);
-    }
-
-    public function test_return_on_deposit_honors_the_chip_filters(): void
-    {
-        $this->seedTrades();
-
-        $rod = $this->analytics(['symbols' => ['ETHUSDT']])['return_on_deposit'];
-
-        $this->assertEquals(18, $rod['pct']);
-        $this->assertEquals(180, $rod['realized']);
-        $this->assertSame(3, $rod['trades']);
-    }
-
-    public function test_return_on_deposit_is_null_without_deposits(): void
-    {
-        $this->trade('BTCUSDT', 'ABCD-v1', '2026-01-10 12:00:00', 100);
-
-        $rod = $this->analytics()['return_on_deposit'];
-
-        $this->assertNull($rod['pct']);
-        $this->assertEquals(0, $rod['deposits']);
     }
 
     /* ============ exchange ============ */
@@ -297,7 +239,6 @@ class AnalyticsFiltersTest extends EngineTestCase
         $this->assertEquals(0, $a['total_realized']);
         $this->assertSame(0, $a['trading_days']);
         $this->assertSame([], $a['filters']['available_symbols']);
-        $this->assertNull($a['return_on_deposit']['pct']);
     }
 
     public function test_a_venue_without_tables_is_refused(): void

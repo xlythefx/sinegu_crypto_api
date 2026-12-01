@@ -3,8 +3,8 @@
 namespace App\Services\Admin;
 
 use App\Models\UserCredential;
+use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 /**
@@ -14,27 +14,17 @@ use Illuminate\Support\Collection;
  *
  * One row per owner — the master, the sub-master, every customer — and one
  * column per calendar month (UTC) since their first closed trade: the month's
- * P&L after and before exchange fees, the fees, the trades, the account's
- * AVERAGE BALANCE over the month, and the month's % = P&L ÷ that average.
+ * P&L after and before exchange fees, the fees, the trades, and the month's
+ * % = its days' % ADDED ({@see ReturnCalculator}), the same figure the
+ * calendar, Performance Analytics and the Telegram recaps show for the same
+ * account and month. Total = every day added.
  *
- * Why the average balance (2026-12-01, Dima: "the percentage don't make
- * sense here"): the table first added up the P&L calendar's daily % (each
- * day on the money in the account that day). That is right per dollar, but
- * when a lot of money moves in a month it can point the other way from the
- * dollars — the master's October read +0.95% beside −$124 (gains made
- * before a deposit, losses on more money after it). P&L ÷ average balance always
- * has the $'s sign, and anyone can check it by hand from the two numbers the
- * cell shows. The calendar, Period Return and Customers vs Master keep the
- * daily method; this table says which one it uses.
- *
- * The average is over every calendar day of the month from the account's
- * first trade or transfer on, up to today (or the day its last account was
- * disconnected), counting only days that held money: each day's balance is
- * the {@see UserStatsService::capitalWalk} figure the day started with
- * (deposits in, before its P&L and withdrawals), a quiet day carrying the
- * previous day's close. Days with nothing in the account (emptied, not yet
- * funded) are left out, so a withdrawal of everything cannot shrink the
- * average and inflate the %.
+ * History of the % (so nobody re-litigates it): it first added the daily %,
+ * then on 2026-12-01 morning became P&L ÷ the month's average balance
+ * (the master's October read +0.95% beside −$124), then the same afternoon
+ * the team chose ONE computation everywhere and accepted that cost: in a
+ * month with a big deposit or withdrawal the % can point the other way from
+ * the dollars. The dollars sit in the same cell.
  *
  * Real money only (demo, sandbox and SBXINV- excluded by the account lists),
  * disconnected accounts included — their history is still theirs. A venue
@@ -129,114 +119,37 @@ class MonthlyEarnings
         if ($trades->isEmpty()) {
             return ['months' => [], 'total' => null];
         }
-        $flows = UserStatsService::flowsByDay($this->stats->transactions($accounts, ['type', 'amount', 'created_at']));
-        $walk = UserStatsService::capitalWalk($trades, $flows, $accounts);
-        $balances = self::dayBalances($walk['start'], $walk['end'], self::lastDay($accounts));
-
-        $sums = [];
-        foreach ($trades as $t) {
-            if ($t->pnl_net === null) {
-                continue;
-            }
-            $m = substr((string) $t->closed_at, 0, 7);
-            $sums[$m] ??= ['pnl' => 0.0, 'pnl_gross' => 0.0, 'trades' => 0];
-            $sums[$m]['pnl'] += (float) $t->pnl_net;
-            $sums[$m]['pnl_gross'] += (float) $t->pnl_gross;
-            $sums[$m]['trades']++;
-        }
-        ksort($sums);
-
-        $byMonth = [];
-        foreach ($balances as $day => $balance) {
-            $byMonth[substr($day, 0, 7)][] = $balance;
-        }
-
-        $out = [];
-        foreach ($sums as $m => $c) {
-            $out[$m] = self::cell($c['pnl'], $c['pnl_gross'], $c['trades'], self::average($byMonth[$m] ?? []));
-        }
-        $total = self::cell(
-            array_sum(array_column($sums, 'pnl')),
-            array_sum(array_column($sums, 'pnl_gross')),
-            (int) array_sum(array_column($sums, 'trades')),
-            self::average(array_values($balances)),
+        $days = UserStatsService::dailyReturns(
+            $trades,
+            $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS),
+            $accounts,
         );
 
-        return ['months' => $out, 'total' => $total];
-    }
-
-    /**
-     * Each calendar day's balance from the walk's first day to $lastDay:
-     * the balance the day started with where the walk has one, else the
-     * previous day's close carried forward. Days with no money are dropped.
-     *
-     * @param  array<string, float>  $start
-     * @param  array<string, float>  $end
-     * @return array<string, float>
-     */
-    public static function dayBalances(array $start, array $end, string $lastDay): array
-    {
-        if ($start === []) {
-            return [];
-        }
-        $days = array_keys($start);
-        $first = $days[0];
-        $last = max($lastDay, end($days));
-
         $out = [];
-        $carry = null;
-        for ($d = Carbon::parse($first, 'UTC'); $d->toDateString() <= $last; $d->addDay()) {
-            $day = $d->toDateString();
-            $balance = $start[$day] ?? $carry;
-            $carry = $end[$day] ?? $carry;
-            if ($balance !== null && $balance > 0) {
-                $out[$day] = (float) $balance;
-            }
+        foreach (array_unique(array_map(fn ($d) => substr($d, 0, 7), array_keys($days))) as $m) {
+            $out[$m] = self::cell(ReturnCalculator::period($days, "{$m}-01", "{$m}-31"));
         }
+        ksort($out);
 
-        return $out;
+        return ['months' => $out, 'total' => self::cell(ReturnCalculator::period($days))];
     }
 
     /**
-     * The last day an owner's money was in view: today while any account
-     * is connected, else the day the last one was disconnected.
+     * One cell: the period's dollars and its days' % added. `unmeasured`
+     * counts days with no balance on record (left out of the %, never 0%).
+     *
+     * @param  array{pct: ?float, pct_gross: ?float, pnl: float, pnl_gross: float, trades: int, unmeasured: int}  $p
      */
-    private static function lastDay(Collection $accounts): string
+    private static function cell(array $p): array
     {
-        $today = Carbon::now('UTC')->toDateString();
-        if ($accounts->contains(fn ($a) => $a->deleted_at === null)) {
-            return $today;
-        }
-        $gone = $accounts->pluck('deleted_at')->filter()->map(fn ($d) => Carbon::parse($d)->toDateString())->max();
-
-        return $gone !== null ? min($gone, $today) : $today;
-    }
-
-    /** @param  list<float>  $balances */
-    private static function average(array $balances): ?float
-    {
-        return $balances === [] ? null : round(array_sum($balances) / count($balances), 2);
-    }
-
-    /**
-     * One cell. The % is the P&L ÷ the average balance as both are SHOWN
-     * (rounded to the cent), so the reader's own division gives the same
-     * figure. Null when no day held money.
-     */
-    private static function cell(float $pnl, float $pnlGross, int $trades, ?float $avg): array
-    {
-        $pnl = round($pnl, 2);
-        $pnlGross = round($pnlGross, 2);
-        $ok = $avg !== null && $avg > 0;
-
         return [
-            'pnl' => $pnl,
-            'pnl_gross' => $pnlGross,
-            'fees' => round($pnlGross - $pnl, 2),
-            'avg_balance' => $avg,
-            'pct' => $ok ? round($pnl / $avg * 100, 2) : null,
-            'pct_gross' => $ok ? round($pnlGross / $avg * 100, 2) : null,
-            'trades' => $trades,
+            'pnl' => $p['pnl'],
+            'pnl_gross' => $p['pnl_gross'],
+            'fees' => round($p['pnl_gross'] - $p['pnl'], 2),
+            'pct' => $p['pct'],
+            'pct_gross' => $p['pct_gross'],
+            'trades' => $p['trades'],
+            'unmeasured_days' => $p['unmeasured'],
         ];
     }
 

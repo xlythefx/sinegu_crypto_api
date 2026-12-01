@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Invoice;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\TradingFee;
+use App\Services\Returns\ReturnCalculator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -476,7 +477,6 @@ class UserStatsService
         // by transfers alone. Same figure BinancePnlSource::adjustedDeposit
         // bills on, so the dashboard and the invoice agree on the capital base.
         $adjustedDeposit = (float) $accounts->sum('initial_deposit') + $netDeposits;
-        $pctBase = $adjustedDeposit > 0 ? $adjustedDeposit : max($equity, 1);
 
         // ---- Equity curve ----------------------------------------------
         // Daily realized P&L over the capital base, anchored to live equity.
@@ -504,7 +504,7 @@ class UserStatsService
 
         // Drawdown is measured on the curve the user is looking at, so its
         // baseline is that curve's own starting level — equity BEFORE any of
-        // the realized P&L was made — not $pctBase. The two differ whenever
+        // the realized P&L was made — not the deposits figure. The two differ whenever
         // `initial_deposit` is set, and the curve is the honest denominator:
         // a dip is only meaningful against the capital it dipped from. Both
         // curves start at the same level; each basis walks its own daily P&L.
@@ -620,6 +620,10 @@ class UserStatsService
             $pnlBreakdownFees[$key] = $sumSince($since, 'pnl_fee');
         }
 
+        // The % beside every one of those dollars — ReturnCalculator, the
+        // calendar's own days added (2026-12-01; until then P&L ÷ deposits).
+        $returns = self::periodReturns(ReturnCalculator::days($past, $transactions, $accounts));
+
         return [
             'exchange' => $exchange ?? 'all',
             'exchanges' => $exchanges,
@@ -640,7 +644,6 @@ class UserStatsService
             'total_pnl_gross' => round($realizedGross + $unrealized, 2),
             'fees' => $fees,
             'net_deposits' => round($netDeposits, 2),
-            'pct_base' => round($pctBase, 2),
             'equity_curve' => $curve,
             'metrics' => $metrics,
             'daily_pnl' => $dailyPnl,
@@ -652,7 +655,37 @@ class UserStatsService
             'pnl_breakdown' => $pnlBreakdown,
             'pnl_breakdown_net' => $pnlBreakdownNet,
             'pnl_breakdown_fees' => $pnlBreakdownFees,
+            // {daily, weekly, monthly, all} => {pct, pct_gross}: the % every
+            // figure above is shown with — never a dollar over deposits.
+            'returns' => $returns,
         ];
+    }
+
+    /**
+     * The return % for today, the last 7 days (the breakdown's window), this
+     * month and all time: {@see ReturnCalculator::period} over the days given
+     * — the calendar's own days added (2026-12-01).
+     *
+     * @param  array<string, array>  $days  {@see ReturnCalculator::days}
+     * @return array<string, array{pct: ?float, pct_gross: ?float}>
+     */
+    public static function periodReturns(array $days): array
+    {
+        $now = Carbon::now('UTC');
+        $today = $now->toDateString();
+        $windows = [
+            'daily' => $today,
+            'weekly' => $now->copy()->subDays(7)->toDateString(),
+            'monthly' => $now->copy()->startOfMonth()->toDateString(),
+            'all' => null,
+        ];
+        $out = [];
+        foreach ($windows as $key => $from) {
+            $p = ReturnCalculator::period($days, $from, $today);
+            $out[$key] = ['pct' => $p['pct'], 'pct_gross' => $p['pct_gross']];
+        }
+
+        return $out;
     }
 
     /** The columns every P&L calendar reads off a closed trade. */
@@ -702,7 +735,7 @@ class UserStatsService
         // `daily_capital`, so the two pages agree on any given day.
         $returns = self::dailyReturns(
             $past,
-            self::flowsByDay($this->transactions($accounts, ['type', 'amount', 'created_at'])),
+            $this->transactions($accounts, self::FLOW_COLUMNS),
             $accounts,
         );
 
@@ -741,6 +774,13 @@ class UserStatsService
                     'side' => $t->side,
                     'strategy' => $t->strategy,
                     'closed_at' => $t->closed_at,
+                    // What this trade added to its day's %, after and before
+                    // fees (ReturnCalculator): its P&L over the balance it was
+                    // sized on, and with several accounts in view, scaled by
+                    // its account's share of the money — so a day's trades
+                    // add up to the day's cell.
+                    'pct' => isset($t->day_share) ? round($t->day_share, 2) : null,
+                    'pct_gross' => isset($t->day_share_gross) ? round($t->day_share_gross, 2) : null,
                 ] + ($names === null ? [] : [
                     'uni_id' => $t->uni_id,
                     'name' => $names[$t->uni_id] ?? $t->uni_id,
@@ -751,122 +791,24 @@ class UserStatsService
         return $days;
     }
 
+    /** The transfer columns a day's % needs: the amount, and whose account it moved. */
+    public const FLOW_COLUMNS = ['api_key', 'type', 'amount', 'created_at'];
+
     /**
-     * Each trading day's P&L and its percentage of the balance the day STARTED
-     * with — the figure printed on every P&L calendar cell, and the row
-     * {@see \App\Services\Pnl\DailyReturnStore} saves. One function so the
-     * calendar and the saved table can never disagree about a day.
+     * Each trading day's P&L and its % — the figure printed on every P&L
+     * calendar cell and the row {@see \App\Services\Pnl\DailyReturnStore}
+     * saves. Since 2026-12-01 it is {@see ReturnCalculator::days}, the one
+     * computation every % on the platform uses: each trade's P&L over the
+     * balance it was sized on, added per UTC day.
      *
-     * `pct` is rounded to 2 dp HERE, on purpose: the Date Range card adds the
-     * stored percentages up, and the sum has to be exactly the sum of the
-     * numbers the calendar shows (4.00 + 1.00 = 5.00), not of their hidden
-     * decimals.
-     *
-     * $trades must already carry the fee basis ({@see withFeeBasis}).
+     * $trades must already carry the fee basis ({@see withFeeBasis});
+     * $transactions need {@see FLOW_COLUMNS}.
      *
      * @return array<string, array{start_balance: ?float, pnl: float, pnl_gross: float, pct: ?float, pct_gross: ?float, trades: int}>
      */
-    public static function dailyReturns(Collection $trades, array $flowByDay, Collection $accounts): array
+    public static function dailyReturns(Collection $trades, Collection $transactions, Collection $accounts): array
     {
-        ['start' => $startBalance] = self::capitalWalk($trades, $flowByDay, $accounts);
-        $own = self::singleCapital($trades, $accounts);
-
-        $days = [];
-        foreach ($trades->groupBy(fn ($t) => substr((string) $t->closed_at, 0, 10)) as $date => $rows) {
-            $balance = $startBalance[$date] ?? null;
-            [$pct, $pctGross] = self::dayPercents($rows, $balance, $own);
-            $days[$date] = [
-                'start_balance' => $balance,
-                'pnl' => round((float) $rows->sum('pnl_net'), 2),
-                'pnl_gross' => round((float) $rows->sum('pnl_gross'), 2),
-                'pct' => $pct,
-                'pct_gross' => $pctGross,
-                'trades' => $rows->count(),
-            ];
-        }
-        ksort($days);
-
-        return $days;
-    }
-
-    /**
-     * One day's % after and before fees: each trade's P&L over the balance it
-     * was measured on ({@see tradeBase}), added up, rounded to 2 dp once. A day
-     * where any trade has no base at all reads null — never a divide-by-pennies.
-     *
-     * @return array{0: ?float, 1: ?float}
-     */
-    public static function dayPercents(Collection $rows, ?float $dayStart, bool $own): array
-    {
-        $usesEntry = $own && $rows->contains(fn ($t) => (float) ($t->entry_balance ?? 0) > 0);
-        if (! $usesEntry) {
-            // Every trade on the day's starting balance: the formula the
-            // calendar always printed, rounding included (day P&L to the cent
-            // first), so a day with no entry balance reads exactly as before.
-            $ok = $dayStart !== null && $dayStart > 0;
-
-            return [
-                $ok ? round(round((float) $rows->sum('pnl_net'), 2) / $dayStart * 100, 2) : null,
-                $ok ? round(round((float) $rows->sum('pnl_gross'), 2) / $dayStart * 100, 2) : null,
-            ];
-        }
-
-        $pct = 0.0;
-        $pctGross = 0.0;
-        foreach ($rows as $t) {
-            if ($t->pnl_net === null) {
-                continue;
-            }
-            $base = self::tradeBase($t, $dayStart, $own);
-            if ($base === null) {
-                return [null, null];
-            }
-            $pct += (float) $t->pnl_net / $base * 100;
-            $pctGross += (float) $t->pnl_gross / $base * 100;
-        }
-
-        return [round($pct, 2), round($pctGross, 2)];
-    }
-
-    /**
-     * The balance one closed trade is measured on (Dima, 2026-11-30: "the
-     * balance when the trade opened, not the beginning or end of the day").
-     * The bot sizes every entry from the account's balance at that moment and
-     * the closed trade keeps it (`entry_balance`, size-weighted over a
-     * stack's entries), so a deposit or withdrawal made while the trade was
-     * open cannot move its %. Without one (older closes, a close made outside
-     * the bot) the day's starting balance stands in, as before.
-     *
-     * Only where ONE account's money is in view ($own, {@see singleCapital}):
-     * pooling accounts (the master across venues, the whole platform) divides
-     * by the pooled capital, and one account's balance is not that.
-     */
-    public static function tradeBase(object $trade, ?float $dayStart, bool $own): ?float
-    {
-        $entry = $own && isset($trade->entry_balance) ? (float) $trade->entry_balance : 0.0;
-        if ($entry > 0) {
-            return $entry;
-        }
-
-        return $dayStart !== null && $dayStart > 0 ? $dayStart : null;
-    }
-
-    /**
-     * True when the money in view is ONE account's: every trade and every
-     * funded account carry the same api_key. A disconnected account that
-     * never held money or traded does not count (a customer who reconnected).
-     */
-    public static function singleCapital(Collection $trades, Collection $accounts): bool
-    {
-        $keys = $trades->pluck('api_key')->filter()
-            ->merge(
-                $accounts->filter(fn ($a) => (float) ($a->initial_deposit ?? 0) > 0 || (float) ($a->balance ?? 0) > 0)
-                    ->pluck('api_key')
-            )
-            ->filter()
-            ->unique();
-
-        return $keys->count() === 1;
+        return ReturnCalculator::days($trades, $transactions, $accounts);
     }
 
     /**

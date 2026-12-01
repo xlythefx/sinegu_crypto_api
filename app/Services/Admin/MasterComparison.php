@@ -4,6 +4,7 @@ namespace App\Services\Admin;
 
 use App\Models\UserCredential;
 use App\Services\Positions\TradeSide;
+use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -171,12 +172,10 @@ class MasterComparison
                 ->filter(fn ($t) => (int) $t->is_sandbox === 0)
                 ->values()
         );
-        $flows = UserStatsService::flowsByDay($this->stats->transactions($accounts, ['type', 'amount', 'created_at']));
+        $flows = $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS);
+        // ReturnCalculator::days stamps every trade with its `day_share` —
+        // what it adds to its day's % — so the gap's parts add up to the gap.
         $days = UserStatsService::dailyReturns($trades, $flows, $accounts);
-        // Each close's share uses the same base as its day's % (the balance it
-        // was sized on, when one account's money is in view), so the gap's
-        // parts still add up to the gap.
-        $own = UserStatsService::singleCapital($trades, $accounts);
 
         $inWindow = $trades->filter(function ($t) use ($from, $to) {
             $d = substr((string) $t->closed_at, 0, 10);
@@ -184,56 +183,38 @@ class MasterComparison
             return $d >= $from && $d <= $to;
         })->values();
 
-        $pnl = $gross = $pct = 0.0;
-        $pctKnown = true;
-        $best = $worst = null;
-        foreach ($days as $date => $d) {
-            if ($date < $from || $date > $to) {
-                continue;
-            }
-            $pnl += $d['pnl'];
-            $gross += $d['pnl_gross'];
-            if ($d['pct'] === null) {
-                $pctKnown = false;
-            } else {
-                $pct += $d['pct'];
-                $best = $best === null ? $d['pct'] : max($best, $d['pct']);
-                $worst = $worst === null ? $d['pct'] : min($worst, $d['pct']);
-            }
-        }
+        $period = ReturnCalculator::period($days, $from, $to);
+        $measured = array_filter(
+            $days,
+            fn ($d, $date) => $date >= $from && $date <= $to && $d['pct'] !== null,
+            ARRAY_FILTER_USE_BOTH,
+        );
+        $dayPcts = array_column($measured, 'pct');
         $n = $inWindow->count();
         $wins = $inWindow->filter(fn ($t) => (float) ($t->pnl_net ?? 0) > 0)->count();
 
         return [
             'summary' => [
-                'pnl' => round($pnl, 2),
-                'pnl_gross' => round($gross, 2),
-                'fees' => round($gross - $pnl, 2),
-                // Null when a day in the window had no capital on record.
-                'pct' => $n === 0 ? 0.0 : ($pctKnown ? round($pct, 2) : null),
+                'pnl' => $period['pnl'],
+                'pnl_gross' => $period['pnl_gross'],
+                'fees' => round($period['pnl_gross'] - $period['pnl'], 2),
+                // The window's days ADDED; null only when none had a balance.
+                'pct' => $n === 0 ? 0.0 : $period['pct'],
                 'trades' => $n,
                 'wins' => $wins,
                 'win_rate' => $n ? round($wins / $n * 100, 1) : null,
-                'best_day' => $best,
-                'worst_day' => $worst,
+                'best_day' => $dayPcts ? max($dayPcts) : null,
+                'worst_day' => $dayPcts ? min($dayPcts) : null,
             ],
             'days' => $days,
-            'closes' => $inWindow->map(function ($t) use ($days, $own) {
-                $base = UserStatsService::tradeBase(
-                    $t,
-                    $days[substr((string) $t->closed_at, 0, 10)]['start_balance'] ?? null,
-                    $own,
-                );
-
-                return [
-                    'exchange' => $t->exchange,
-                    'coin' => preg_replace('/[^A-Z0-9]/', '', strtoupper((string) $t->symbol)),
-                    'side' => TradeSide::closed($t->position_side ?? null, $t->side ?? null),
-                    'at' => Carbon::parse($t->closed_at, 'UTC')->getTimestamp(),
-                    // This close's share of its owner's return, in % points.
-                    'share' => $base !== null ? (float) ($t->pnl_net ?? 0) / $base * 100 : 0.0,
-                ];
-            })->values(),
+            'closes' => $inWindow->map(fn ($t) => [
+                'exchange' => $t->exchange,
+                'coin' => preg_replace('/[^A-Z0-9]/', '', strtoupper((string) $t->symbol)),
+                'side' => TradeSide::closed($t->position_side ?? null, $t->side ?? null),
+                'at' => Carbon::parse($t->closed_at, 'UTC')->getTimestamp(),
+                // This close's share of its owner's return, in % points.
+                'share' => (float) ($t->day_share ?? 0.0),
+            ])->values(),
         ];
     }
 

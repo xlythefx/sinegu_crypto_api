@@ -54,7 +54,7 @@ class CreativesAiTest extends EngineTestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // Sunday 15 Nov 2026, 20:00 in Manila: "this week" = 9–15 Nov.
+        // Sunday 15 Nov 2026, 12:00 UTC: "this week" = the UTC days 9–15 Nov.
         $this->travelTo(Carbon::parse('2026-11-15 12:00:00', 'UTC'));
         Cache::flush();  // the track record is cached for 5 minutes
         Http::preventStrayRequests();
@@ -95,21 +95,21 @@ class CreativesAiTest extends EngineTestCase
             'title' => 'Pixel recaps a green week',
             'hook' => 'Pixel had a week worth talking about.',
             'script' => "1. (0–3 s) Pixel bursts through a gold doorway.\n2. (3–8 s) A chart climbs behind Pixel.",
-            'caption' => 'Pixel Alpha closed the week up 6.03%. Trade-only keys, and it only takes 20% of the profit.',
+            'caption' => 'Pixel Alpha closed the week up 6.00%. Trade-only keys, and it only takes 20% of the profit.',
             'hashtags' => '#crypto #tradingbot pixelalpha',
             'video_prompt' => 'Pixel stands on a glowing pixel chart that rises, camera pushes in, on-screen text "Week recap".',
             'notes' => 'A recap angle while the week is fresh. Check the figure against the landing page.',
-            'numbers_used' => ['6.03%'],
+            'numbers_used' => ['6.00%'],
         ], $over);
     }
 
     /**
-     * The master's published track record: three trading days in Manila
+     * The master's published track record: three UTC trading days
      * 10–12 Nov on a 1,000 opening capital —
      *   10 Nov LTC +20.00 on 1,000.00  = +2%
      *   11 Nov BTC −10.20 on 1,020.00  = −1%
      *   12 Nov LTC +50.49 on 1,009.80  = +5%
-     * chained 1.02 × 0.99 × 1.05 − 1 = 6.029% → 6.03; LTC 2 + 5 = 7, BTC −1.
+     * the days ADDED (2026-12-01): 2 − 1 + 5 = 6.00; LTC 2 + 5 = 7, BTC −1.
      */
     private function publishWeek(): void
     {
@@ -381,7 +381,7 @@ class CreativesAiTest extends EngineTestCase
         $res = $this->draft()->assertOk()
             ->assertJsonPath('facts_used.available', true)
             ->assertJsonPath('facts_used.period', '9–15 Nov 2026')
-            ->assertJsonPath('facts_used.return_pct', 6.03)
+            ->assertJsonPath('facts_used.return_pct', 6)  // 6.00 travels as JSON 6
             ->assertJsonPath('facts_used.trades', 3)
             ->assertJsonPath('facts_used.trading_days', 3)
             ->assertJsonPath('facts_used.green_days', 2)
@@ -389,24 +389,24 @@ class CreativesAiTest extends EngineTestCase
             ->assertJsonPath('facts_used.top_coins', [['symbol' => 'LTCUSDT', 'share_pct' => 7], ['symbol' => 'BTCUSDT', 'share_pct' => -1]])
             ->assertJsonPath('draft.warnings', [])
             ->assertJsonPath('warnings', [])
-            ->assertJsonPath('draft.numbers_used', ['6.03%'])
+            ->assertJsonPath('draft.numbers_used', ['6.00%'])
             // "pixelalpha" gained its #.
             ->assertJsonPath('draft.hashtags', '#crypto #tradingbot #pixelalpha');
 
         $caption = $res->json('draft.caption');
         $this->assertStringEndsWith("\n\n".CreativeAi::DISCLAIMER, $caption);
-        $this->assertStringStartsWith('Pixel Alpha closed the week up 6.03%.', $caption);
+        $this->assertStringStartsWith('Pixel Alpha closed the week up 6.00%.', $caption);
 
         // The model was given exactly those figures.
         $facts = FakeCreativeWriter::factsOf($this->claude->lastUser());
-        $this->assertSame(6.03, $facts['performance']['return_pct']);
+        $this->assertEquals(6.0, $facts['performance']['return_pct']);
         $this->assertSame('Pixel', $facts['character']['name']);
         $this->assertSame('tiktok', $facts['platform']['key']);
         $this->assertSame(2200, $facts['platform']['caption_max_chars']);
 
         // Already there: not appended twice.
         $this->claude->replies = [FakeCreativeWriter::json($this->draftJson([
-            'caption' => 'Up 6.03% this week. Past performance does not guarantee future results.',
+            'caption' => 'Up 6.00% this week. Past performance does not guarantee future results.',
         ]))];
         $caption = $this->draft()->assertOk()->json('draft.caption');
         $this->assertSame(1, substr_count($caption, 'Past performance does not guarantee'));
@@ -421,14 +421,14 @@ class CreativesAiTest extends EngineTestCase
         $this->publishWeek();
         $this->claude->replies = [FakeCreativeWriter::json($this->draftJson([
             'hook' => 'Pixel made 4.2% while you slept.',
-            'caption' => 'Up 6.03% on the week and $500 richer.',
-            'numbers_used' => ['4.2%', '6.03%', '3 trades', '9 trades'],
+            'caption' => 'Up 6.00% on the week and $500 richer.',
+            'numbers_used' => ['4.2%', '6.00%', '3 trades', '9 trades'],
         ]))];
 
         $warnings = $this->draft()->assertOk()->json('draft.warnings');
         $this->assertContains("The draft cites 4.2%, which is not in this week's figures — check it.", $warnings);
         $this->assertContains("The draft cites 9 trades, which is not in this week's figures — check it.", $warnings);
-        $this->assertNotContains("The draft cites 6.03%, which is not in this week's figures — check it.", $warnings);
+        $this->assertNotContains("The draft cites 6.00%, which is not in this week's figures — check it.", $warnings);
         $this->assertNotContains("The draft cites 3 trades, which is not in this week's figures — check it.", $warnings);
         $this->assertContains('The draft mentions a money amount ($500). Pixel Alpha posts never show money amounts — take it out.', $warnings);
         // Not stripped: the person decides.
@@ -454,8 +454,8 @@ class CreativesAiTest extends EngineTestCase
         $this->assertFalse($facts['performance']['available']);
         $this->assertNull($facts['performance']['return_pct']);
 
-        // …so the draft's 6.03% is flagged as unsupported.
-        $this->assertContains('The draft cites 6.03%, but it was given no figures — check it or take it out.', $this->draft()->json('warnings'));
+        // …so the draft's 6.00% is flagged as unsupported.
+        $this->assertContains('The draft cites 6.00%, but it was given no figures — check it or take it out.', $this->draft()->json('warnings'));
 
         // Published, but "use this week's results" off: no figure leaves.
         $this->publishWeek();
@@ -463,7 +463,7 @@ class CreativesAiTest extends EngineTestCase
         $user = $this->claude->lastUser();
         $facts = FakeCreativeWriter::factsOf($user);
         $this->assertSame(['available' => false, 'note' => 'No figures for this draft: write it without any performance figure.'], $facts['performance']);
-        $this->assertStringNotContainsString('6.03', $user);
+        $this->assertStringNotContainsString('6.00', $user);
         $this->assertStringNotContainsString('LTCUSDT', $user);
     }
 
@@ -596,8 +596,8 @@ class CreativesAiTest extends EngineTestCase
     public function test_weekly_recap_drafts_one_idea_plan_per_week(): void
     {
         $this->publishWeek();
-        // Saturday 14 Nov, 00:15 in Manila: the week that ended is 7–13 Nov.
-        $this->travelTo(Carbon::parse('2026-11-13 16:15:00', 'UTC'));
+        // Saturday 14 Nov, 00:20 UTC: the UTC week that ended is 7–13 Nov.
+        $this->travelTo(Carbon::parse('2026-11-14 00:20:00', 'UTC'));
         Cache::flush();
 
         $this->artisan('creatives:weekly-recap')->assertSuccessful();
@@ -625,7 +625,7 @@ class CreativesAiTest extends EngineTestCase
 
         $facts = FakeCreativeWriter::factsOf($this->claude->lastUser());
         $this->assertSame('7–13 Nov 2026', $facts['performance']['period']);
-        $this->assertSame(6.03, $facts['performance']['return_pct']);
+        $this->assertEquals(6.0, $facts['performance']['return_pct']);
         $this->assertStringContainsString('PLATFORM: tiktok', $this->claude->lastUser());
 
         // The page shows it as AI-drafted and the budget names the AI.
@@ -687,7 +687,8 @@ class CreativesAiTest extends EngineTestCase
             ->first(fn ($e) => str_contains((string) $e->command, 'creatives:weekly-recap'));
 
         $this->assertNotNull($event, 'creatives:weekly-recap is not scheduled.');
-        $this->assertSame('15 0 * * 6', $event->expression);
-        $this->assertSame('Asia/Manila', $event->timezone);
+        // 00:20 UTC, after the 00:15 UTC Telegram weekly of the same UTC week.
+        $this->assertSame('20 0 * * 6', $event->expression);
+        $this->assertSame('UTC', $event->timezone);
     }
 }

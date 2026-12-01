@@ -135,18 +135,17 @@ class PublicTrackRecordTest extends EngineTestCase
 
         $this->assertTrue($body['available']);
         $this->assertEquals(
-            // cumulative is CHAINED: 1.10 × 0.95 = 1.045, not 10 − 5.
-            // roc is realized P&L over the 1000 ever contributed: +100, then
-            // +45. It coincides with cumulative ONLY because all the capital
-            // arrived before the first trade — see the mid-history test below.
-            [['date' => '2026-01-02', 'pct' => 10.0, 'cumulative' => 10.0, 'roc' => 10.0, 'trades' => 1,
+            // cumulative is the days ADDED (2026-12-01, one computation
+            // everywhere): 10 − 5 = 5.
+            [['date' => '2026-01-02', 'pct' => 10.0, 'cumulative' => 10.0, 'trades' => 1,
                 'assets' => [['symbol' => 'BTCUSDT', 'pct' => 10.0, 'trades' => 1]]],
-                ['date' => '2026-01-03', 'pct' => -5.0, 'cumulative' => 4.5, 'roc' => 4.5, 'trades' => 2,
+                ['date' => '2026-01-03', 'pct' => -5.0, 'cumulative' => 5.0, 'trades' => 2,
                     'assets' => [['symbol' => 'BTCUSDT', 'pct' => -5.0, 'trades' => 2]]]],
             $body['series'],
         );
-        $this->assertEquals(4.5, $body['stats']['total_pnl_pct']);
-        $this->assertEquals(4.5, $body['stats']['return_on_capital_pct']);
+        $this->assertEquals(5.0, $body['stats']['total_pnl_pct']);
+        $this->assertArrayNotHasKey('return_on_capital_pct', $body['stats']);
+        $this->assertSame('daily_added', $body['method']);
         $this->assertSame(3, $body['stats']['trades']);
         $this->assertSame(2, $body['stats']['trading_days']);
         $this->assertEquals(50.0, $body['stats']['win_rate']);      // 1 of 2 days
@@ -188,25 +187,24 @@ class PublicTrackRecordTest extends EngineTestCase
     }
 
     /**
-     * Days are Manila calendar days, not UTC ones (`services.track_record.timezone`).
-     * The Telegram daily recap reads "today" off this series, and a UTC day
-     * ends at 08:00 in Manila — so before this, a close at 20:00 UTC (04:00
-     * next morning locally) counted toward a day the reader had already seen
-     * reported. The zone is published so the recap slices on the same calendar.
+     * Days are UTC days (2026-12-01), like every % on the platform — fixed in
+     * code, so a box still carrying TRACK_RECORD_TIMEZONE=Asia/Manila cannot
+     * cut the public record on other days than the calendar. Until then a
+     * close at 20:00 UTC was the NEXT day here and the same day everywhere
+     * else. The zone is published so the Telegram recaps slice the same days.
      */
-    public function test_days_are_bucketed_in_the_reporting_timezone_not_utc(): void
+    public function test_days_are_utc_days_whatever_the_config_says(): void
     {
         config(['services.track_record.timezone' => 'Asia/Manila']);
         $uniId = $this->makeMaster(['initial_deposit' => 1000]);
-        $this->makeTrade($uniId, '2026-01-02 12:00:00', 100);  // 20:00 Manila, Jan 2
-        $this->makeTrade($uniId, '2026-01-02 20:00:00', 110);  // 04:00 Manila, Jan 3
+        $this->makeTrade($uniId, '2026-01-02 12:00:00', 100);  // 20:00 Manila
+        $this->makeTrade($uniId, '2026-01-02 20:00:00', 110);  // 04:00 Manila the next day
 
         $body = $this->getJson('/api/public/track-record')->assertOk()->json();
 
-        $this->assertSame('Asia/Manila', $body['timezone']);
-        $this->assertSame(['2026-01-02', '2026-01-03'], array_column($body['series'], 'date'));
-        $this->assertEquals(10.0, $body['series'][0]['pct']);  // 100 on 1000
-        $this->assertEquals(10.0, $body['series'][1]['pct']);  // 110 on 1100 — its own day, its own capital
+        $this->assertSame('UTC', $body['timezone']);
+        $this->assertSame(['2026-01-02'], array_column($body['series'], 'date'));
+        $this->assertEquals(21.0, $body['series'][0]['pct']);  // 100 + 110 on the 1000 the day started with
     }
 
     /**
@@ -281,41 +279,43 @@ class PublicTrackRecordTest extends EngineTestCase
 
         $this->assertEquals(10.0, $body['series'][0]['pct']);   // unchanged by the top-up
         $this->assertEquals(10.0, $body['series'][1]['pct']);
-        $this->assertEquals(21.0, $body['stats']['total_pnl_pct']);  // 1.1 × 1.1
-
-        // The two measures answer different questions, and this is the shape
-        // that separates them: 1,100 of profit on 9,900 ever committed is 11.1%,
-        // against a compounded 21% earned mostly while the account was small.
-        // Publishing either alone is fine; publishing one unlabelled beside the
-        // other is what makes them look like a contradiction.
-        $this->assertEquals(11.11, $body['stats']['return_on_capital_pct']);
+        $this->assertEquals(20.0, $body['stats']['total_pnl_pct']);  // 10 + 10
     }
 
-    public function test_return_on_capital_counts_withdrawn_money_as_no_longer_committed(): void
+    /**
+     * Dima's rule (2026-12-01): money taken out makes later trades smaller in
+     * dollars and never moves a %. 10% before the withdrawal and 10% after it
+     * is 20%, whatever is left in the account.
+     */
+    public function test_a_withdrawal_never_moves_the_percent(): void
     {
         $uniId = $this->makeMaster();
         $this->makeDeposit($uniId, '2026-01-01 09:00:00', 1000);
-        $this->makeTrade($uniId, '2026-01-02 12:00:00', 100);
+        $this->makeTrade($uniId, '2026-01-02 12:00:00', 100);   // +10% on 1000
         $this->makeDeposit($uniId, '2026-01-03 09:00:00', 500, 'WITHDRAWAL');
+        $this->makeTrade($uniId, '2026-01-04 12:00:00', 60);    // +10% on the 600 left
 
         $body = $this->getJson('/api/public/track-record')->assertOk()->json();
 
-        // Base is 1000 − 500 = 500 committed, so 100 of profit reads as +20%.
-        // Net, not gross: money taken back out is not still at work, and the
-        // same figure the rest of the system sizes and bills on.
-        $this->assertEquals(20.0, $body['stats']['return_on_capital_pct']);
+        $this->assertEquals([10.0, 10.0], array_column($body['series'], 'pct'));
+        $this->assertEquals(20.0, $body['stats']['total_pnl_pct']);
     }
 
-    public function test_withdrawals_shrink_the_base_for_later_days(): void
+    /**
+     * A withdrawal lands AFTER that day's trades: they were sized on the money
+     * still in the account (the calendar's rule since 2026-11-11, now the
+     * public record's too).
+     */
+    public function test_a_withdrawal_counts_after_that_days_trades(): void
     {
         $uniId = $this->makeMaster();
         $this->makeDeposit($uniId, '2026-01-01 09:00:00', 1000);
         $this->makeDeposit($uniId, '2026-01-02 09:00:00', 500, 'WITHDRAWAL');
-        $this->makeTrade($uniId, '2026-01-02 12:00:00', 50);  // +10% on 500
+        $this->makeTrade($uniId, '2026-01-02 12:00:00', 50);  // +5% on the 1000 it was sized on
 
         $body = $this->getJson('/api/public/track-record')->assertOk()->json();
 
-        $this->assertEquals(10.0, $body['series'][0]['pct']);
+        $this->assertEquals(5.0, $body['series'][0]['pct']);
     }
 
     public function test_losing_only_history_reports_null_average_win(): void
@@ -347,16 +347,16 @@ class PublicTrackRecordTest extends EngineTestCase
         $body = $this->getJson('/api/public/track-record')->assertOk()->json();
 
         $this->assertEquals(0.05, $body['series'][0]['pct']);
-        $this->assertEquals(9.995, $body['series'][1]['pct']);  // 100 / 1000.50
+        $this->assertEquals(10.0, $body['series'][1]['pct']);  // 100 / 1000.50 = 9.995, 2 dp
         $this->assertEquals(10.05, $body['stats']['total_pnl_pct']);
     }
 
     /**
-     * The total is the growth the account actually delivered, so with no
-     * deposits it must equal end capital ÷ start capital. Summing the daily
-     * percentages would report 30% for the same three days.
+     * The total is the days ADDED (2026-12-01): three +10% days are +30%,
+     * the figure the calendar, the dashboard and the Telegram recaps show for
+     * the same days. (It was compounded until then: +33.1%.)
      */
-    public function test_total_is_the_real_compounded_return_not_the_sum_of_days(): void
+    public function test_total_is_the_days_added(): void
     {
         $uniId = $this->makeMaster(['initial_deposit' => 1000]);
         $this->makeTrade($uniId, '2026-01-02 12:00:00', 100);  // +10% on 1000
@@ -365,11 +365,8 @@ class PublicTrackRecordTest extends EngineTestCase
 
         $body = $this->getJson('/api/public/track-record')->assertOk()->json();
 
-        // 1331 / 1000 − 1
-        $this->assertEquals(33.1, $body['stats']['total_pnl_pct']);
-        $this->assertEquals(33.1, $body['series'][2]['cumulative']);
-        // The daily average stays an average of the days, and therefore no
-        // longer multiplies out to the total. That divergence is the point.
+        $this->assertEquals(30.0, $body['stats']['total_pnl_pct']);
+        $this->assertEquals(30.0, $body['series'][2]['cumulative']);
         $this->assertEquals(10.0, $body['stats']['avg_daily_pct']);
     }
 
@@ -446,7 +443,7 @@ class PublicTrackRecordTest extends EngineTestCase
         $this->assertEquals(5.0, $body['series'][0]['pct']);
         $this->assertSame(1, $body['series'][0]['trades']);
         $this->assertEquals([['symbol' => 'LTCUSDT', 'pct' => 5.0, 'trades' => 1]], $body['series'][0]['assets']);
-        $this->assertEquals(5.0, $body['stats']['return_on_capital_pct']);
+        $this->assertEquals(5.0, $body['stats']['total_pnl_pct']);
         $this->assertSame(1, $body['stats']['trades']);
 
         // The unfiltered record is untouched — and separately cached.
@@ -599,10 +596,10 @@ class PublicTrackRecordTest extends EngineTestCase
 
     /**
      * The landing page hides coins the master no longer trades: their trades
-     * leave the record entirely (series, stats, latest closes), P&L included,
-     * so the walk's capital is the deposits plus the coins still shown —
-     * exactly how the `symbols` filter has always worked. The list is echoed
-     * so the page can say it leaves them out.
+     * leave what is MEASURED (series, stats, latest closes) but not the money
+     * — the account really held what their losses left, so every shown day
+     * is measured on that. The list is echoed so the page can say it leaves
+     * them out.
      */
     public function test_exclude_symbols_drops_those_trades_but_not_the_capital(): void
     {
@@ -616,14 +613,11 @@ class PublicTrackRecordTest extends EngineTestCase
         $this->assertSame([], $body['symbols']);
         $this->assertCount(1, $body['series']);
         $this->assertSame('2026-01-03', $body['series'][0]['date']);
-        // The BTC loss is out of the record and out of the walk, so day 2 is
-        // measured on the 1,000 deposited: +40 is 4%.
-        $this->assertEquals(4.0, $body['series'][0]['pct']);
+        // The BTC loss is out of the record but the account really held the
+        // 800 it left: +40 on 800 is 5%, the day and the close alike.
+        $this->assertEquals(5.0, $body['series'][0]['pct']);
         $this->assertSame(1, $body['stats']['trades']);
         $this->assertSame(['LTCUSDT'], array_column($body['recent_closes'], 'symbol'));
-        // A close is measured on what the account REALLY held that day —
-        // the hidden BTC loss included — like the Telegram exit message:
-        // +40 on the 800 left is 5%, not the series' 4%.
         $this->assertEquals(5.0, $body['recent_closes'][0]['pct']);
     }
 
@@ -692,9 +686,8 @@ class PublicTrackRecordTest extends EngineTestCase
     }
 
     /**
-     * The channel's exit message measures a close on ITS venue's master
-     * balance, so the pooled record lists each close on its own exchange's
-     * capital, not on the pool's — the same close must read the same in both.
+     * A close's % is its own (on its account's balance), as the channel's exit
+     * message posts it; the pooled DAY counts each venue by the money it held.
      */
     public function test_the_pooled_records_closes_are_measured_on_their_own_exchanges_capital(): void
     {

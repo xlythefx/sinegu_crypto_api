@@ -13,6 +13,7 @@ use App\Services\Exchanges\ExchangeSchema;
 use App\Services\InvoiceService;
 use App\Services\Payments\PaymentEnvironment;
 use App\Services\Payments\TronGateway;
+use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
 use App\Services\Positions\TradeSide;
 use Illuminate\Support\Carbon;
@@ -434,37 +435,26 @@ class AdminInsights
                     ->filter(fn ($t) => (int) $t->is_sandbox === 0)
                     ->values()
             );
-            $flows = UserStatsService::flowsByDay(
-                $this->stats->transactions($accounts, ['type', 'amount', 'created_at'])
-            );
+            $flows = $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS);
 
             return UserStatsService::dailyReturns($trades, $flows, $accounts);
         };
 
+        // The window's days ADDED (ReturnCalculator::period) — the same %
+        // every other screen shows for the same person and dates.
         $summarise = function (array $days, string $from, string $to): ?array {
-            $pnl = $gross = $pct = 0.0;
-            $trades = 0;
-            $pctKnown = true;
-            foreach ($days as $date => $d) {
-                if ($date < $from || $date > $to) {
-                    continue;
-                }
-                $pnl += $d['pnl'];
-                $gross += $d['pnl_gross'];
-                $trades += $d['trades'];
-                $d['pct'] === null ? $pctKnown = false : $pct += $d['pct'];
-            }
-            if ($trades === 0) {
+            $p = ReturnCalculator::period($days, $from, $to);
+            if ($p['trades'] === 0) {
                 return null;
             }
 
             return [
-                'pnl' => round($pnl, 2),
-                'pnl_gross' => round($gross, 2),
-                'fees' => round($gross - $pnl, 2),
-                // Null when a day had no capital on record: no honest %.
-                'pct' => $pctKnown ? round($pct, 2) : null,
-                'trades' => $trades,
+                'pnl' => $p['pnl'],
+                'pnl_gross' => $p['pnl_gross'],
+                'fees' => round($p['pnl_gross'] - $p['pnl'], 2),
+                // Null only when no day had a balance on record.
+                'pct' => $p['pct'],
+                'trades' => $p['trades'],
             ];
         };
 

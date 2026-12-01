@@ -57,7 +57,7 @@ final class CreativeFacts
 
     public function __construct(private PublicStatsController $stats) {}
 
-    /** The Asia/Manila (track-record) calendar's today. */
+    /** The track record calendar's (UTC) today. */
     public function today(): CarbonImmutable
     {
         return CarbonImmutable::now($this->timezone())->startOfDay();
@@ -117,8 +117,9 @@ final class CreativeFacts
             ] + $scope;
         }
 
-        // Chained, not summed — exactly the engine's weekly Telegram recap.
-        $growth = 1.0;
+        // The days ADDED — ReturnCalculator::period, exactly the engine's
+        // weekly Telegram recap and every screen's period %.
+        $sum = 0.0;
         $trades = 0;
         $green = 0;
         $best = null;
@@ -127,7 +128,7 @@ final class CreativeFacts
         foreach ($points as $point) {
             $pct = (float) $point['pct'];
             $daily[] = ['date' => (string) $point['date'], 'pct' => round($pct, 2), 'trades' => (int) ($point['trades'] ?? 0)];
-            $growth *= max(0.0, 1 + $pct / 100);
+            $sum += $pct;
             $trades += (int) ($point['trades'] ?? 0);
             if ($pct > 0) {
                 $green++;
@@ -152,7 +153,7 @@ final class CreativeFacts
         return [
             'available' => true,
             'period' => $period,
-            'return_pct' => round(($growth - 1) * 100, 2),
+            'return_pct' => round($sum, 2),
             'trades' => $trades,
             'trading_days' => count($points),
             'green_days' => $green,
@@ -196,7 +197,7 @@ final class CreativeFacts
             'performance' => $performance === null
                 ? ['available' => false, 'note' => 'No figures for this draft: write it without any performance figure.']
                 : $performance + [
-                    'source' => 'Pixel Alpha\'s published track record (the master account), days in Asia/Manila time. return_pct is the period\'s compounded return; best_day.pct and top_coins[].share_pct are percentages of the account; trades counts closed trades.',
+                    'source' => 'Pixel Alpha\'s published track record (the master account), days in UTC. return_pct is the period\'s daily returns added up; best_day.pct and top_coins[].share_pct are percentages of the account; trades counts closed trades.',
                 ],
             'recent_titles' => $this->recentTitles(),
         ];
@@ -223,8 +224,9 @@ final class CreativeFacts
         return $start->format('j').'–'.$end->format('j M Y');
     }
 
+    /** The track record's calendar: UTC days, like every % on the platform. */
     private function timezone(): string
     {
-        return (string) config('services.track_record.timezone', 'UTC') ?: 'UTC';
+        return PublicStatsController::TIMEZONE;
     }
 }

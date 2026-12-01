@@ -145,8 +145,6 @@ class FeeBasisTest extends EngineTestCase
         $this->assertEquals(['total' => 1.2, 'trades_with_fee' => 2, 'trades_without_fee' => 1, 'since' => '2026-09-11'], $a['fees']);
         $this->assertEquals(56.4, $a['total_return_abs']);
         $this->assertEquals(55.2, $a['total_return_abs_net']);
-        $this->assertEquals(46.4, $a['return_on_deposit']['realized']);
-        $this->assertEquals(45.2, $a['return_on_deposit']['realized_net']);
 
         $this->assertEquals(['date' => '2026-09-01', 'pnl' => 30.0, 'pnl_net' => 30.0], $a['best_day']);
         $this->assertEquals(['date' => '2026-09-13', 'pnl' => -8.6, 'pnl_net' => -9.3], $a['worst_day']);

@@ -459,7 +459,7 @@ final class CreativeAgentTools
         return self::ok('get_week_results', [
             'performance' => $performance + [
                 'days' => $days,
-                'source' => 'Pixel Alpha\'s published track record (the master account), days in Asia/Manila time. return_pct is the period\'s compounded return; daily[].pct and best_day.pct are each day\'s return; top_coins[].share_of_capital_pct is that coin\'s share of the return, as a percentage of the account\'s capital; trades counts closed trades. With an exchange, every figure is measured on that exchange\'s own capital; with a coin, only that coin\'s trades count.',
+                'source' => 'Pixel Alpha\'s published track record (the master account), days in UTC. return_pct is the period\'s daily returns added up; daily[].pct and best_day.pct are each day\'s return; top_coins[].share_of_capital_pct is that coin\'s share of the return, as a percentage of the account\'s capital; trades counts closed trades. With an exchange, only that exchange\'s accounts count; with a coin, only that coin\'s trades count.',
                 'rules' => $performance['available']
                     ? 'Copy these figures exactly. Any caption citing a percentage ends with: '.CreativeAi::DISCLAIMER
                     : 'Nothing was published in this window: use no performance figures at all.',

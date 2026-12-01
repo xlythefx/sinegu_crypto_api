@@ -105,9 +105,7 @@ class DailyReturnStore
             $trades = UserStatsService::withFeeBasis(
                 $this->stats->pastPositions($accounts, UserStatsService::DAY_TRADE_COLUMNS)
             );
-            $flows = UserStatsService::flowsByDay(
-                $this->stats->transactions($accounts, ['type', 'amount', 'created_at'])
-            );
+            $flows = $this->stats->transactions($accounts, UserStatsService::FLOW_COLUMNS);
 
             $this->sync($uniId, $scope, UserStatsService::dailyReturns($trades, $flows, $accounts));
         }

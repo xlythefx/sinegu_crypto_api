@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\UserCredential;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\DailyReturnStore;
+use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -111,9 +112,6 @@ class AnalyticsController extends Controller
         // The fully filtered set every metric below is computed from.
         $past = $inRange->filter($passesChips)->values();
 
-        // Chip-filtered but ALL-TIME — only the Return on Deposit card uses it.
-        $allTimeChipped = $everyTrade->filter($passesChips)->values();
-
         $availableSymbols = $inRange
             ->map(fn ($p) => trim((string) $p->symbol))
             ->filter()
@@ -130,8 +128,11 @@ class AnalyticsController extends Controller
             ->all();
 
         // ---- Capital & returns ----------------------------------------
-        // Deliberately all-time: committed capital is a lifetime figure, so
-        // narrowing the date range must not shrink the denominator.
+        // `baseline` (deposits − withdrawals, all time) seeds the risk walk
+        // below and is shown as a capital figure. It is never a return's
+        // denominator any more: every % on this page is ReturnCalculator's
+        // (2026-12-01 — `total_return_pct` and Return on Deposit divided by
+        // lifetime money, which a withdrawal inflated).
         $deposits = (float) $transactions->where('type', 'DEPOSIT')->sum('amount');
         $withdrawals = (float) $transactions->where('type', 'WITHDRAWAL')->sum('amount');
         $baseline = $deposits - $withdrawals;
@@ -144,25 +145,11 @@ class AnalyticsController extends Controller
 
         // Open positions carry a symbol but no strategy tag, so unrealized P&L
         // cannot be attributed to a chip selection. Whenever a chip filter is
-        // active the headline drops to the filtered *realized* return instead
+        // active the dollar total drops to the filtered *realized* P&L instead
         // of mixing filtered realized with whole-account unrealized.
         $chipFiltered = $symbols !== [] || $strategies !== [];
         $totalReturnAbs = $chipFiltered ? $totalRealized : $totalRealized + $totalUnrealized;
         $totalReturnAbsNet = $chipFiltered ? $totalRealizedNet : $totalRealizedNet + $totalUnrealized;
-        $totalReturnPct = $baseline > 0 ? round($totalReturnAbs / $baseline * 100, 2) : null;
-
-        // ---- Return on deposit ----------------------------------------
-        // Realized P&L measured against money actually paid in: deposits only,
-        // withdrawals ignored. Honors the chip filters but stays all-time —
-        // a deposit is a lifetime concept, so the date range is not applied.
-        $depositRealized = (float) $allTimeChipped->sum('pnl_gross');
-        $returnOnDeposit = [
-            'pct' => $deposits > 0 ? round($depositRealized / $deposits * 100, 2) : null,
-            'realized' => round($depositRealized, 2),
-            'realized_net' => round((float) $allTimeChipped->sum('pnl_net'), 2),
-            'deposits' => round($deposits, 2),
-            'trades' => $allTimeChipped->count(),
-        ];
 
         // ---- Daily realized P&L (ascending by close date) -------------
         $byDay = $past
@@ -184,17 +171,14 @@ class AnalyticsController extends Controller
         $initialDeposit = (float) $accounts->sum('initial_deposit');
 
         // A ticker / strategy chip narrows the trades, so a saved day (every
-        // trade) no longer applies: the selected trades' own daily %, on the
-        // same bases as the saved days (UserStatsService::dayPercents — the
-        // balance each trade was sized on, else the day's start).
+        // trade) no longer applies: the selected trades' share of each day,
+        // from the same computation (ReturnCalculator, $keep = the chips) —
+        // the money is still every trade's.
         $dailyPctFiltered = [];
         if ($chipFiltered) {
-            $own = UserStatsService::singleCapital($everyTrade, $accounts);
-            foreach ($past->groupBy(fn ($p) => Carbon::parse($p->closed_at)->toDateString()) as $date => $rows) {
-                [$pct, $pctGross] = UserStatsService::dayPercents($rows, $dailyCapital[$date] ?? null, $own);
-                $dailyPctFiltered[$date] = ['pct' => $pct, 'pct_gross' => $pctGross];
+            foreach (ReturnCalculator::days($everyTrade, $transactions, $accounts, $passesChips) as $date => $d) {
+                $dailyPctFiltered[$date] = ['pct' => $d['pct'], 'pct_gross' => $d['pct_gross']];
             }
-            ksort($dailyPctFiltered);
         }
 
         // The saved daily percentages the Date Range card ADDS up. Saved from
@@ -206,7 +190,7 @@ class AnalyticsController extends Controller
         $this->returns->sync(
             $uniId,
             $exchange,
-            UserStatsService::dailyReturns($everyTrade, $flowByDay, $accounts),
+            UserStatsService::dailyReturns($everyTrade, $transactions, $accounts),
         );
         $dailyReturns = $this->returns->read($uniId, $exchange);
 
@@ -344,8 +328,6 @@ class AnalyticsController extends Controller
                 'fees' => $fees,
                 'total_return_abs' => round($totalReturnAbs, 2),
                 'total_return_abs_net' => round($totalReturnAbsNet, 2),
-                'total_return_pct' => $totalReturnPct,
-                'return_on_deposit' => $returnOnDeposit,
                 'filters' => [
                     // True once any chip is picked — the UI relabels the
                     // headline "Filtered Return" and drops the unrealized note.
