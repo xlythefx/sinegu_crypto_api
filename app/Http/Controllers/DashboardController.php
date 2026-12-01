@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\Positions\EntryStreak;
+use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -67,7 +68,11 @@ class DashboardController extends Controller
 
         $assets = [];
         foreach ($past->groupBy('symbol') as $symbol => $trades) {
-            $gross = $this->assetStats($trades, 'pnl_gross') + ['return_pct' => $share($trades, 'day_share_gross')];
+            $gross = $this->assetStats($trades, 'pnl_gross') + [
+                'return_pct' => $share($trades, 'day_share_gross'),
+                // The deepest fall of the coin's return, in % points.
+                'max_drawdown_pct' => ReturnCalculator::maxDrawdown($trades->pluck('day_share_gross')),
+            ];
             $series = [];
             $cumulative = 0.0;
             $cumulativeNet = 0.0;
@@ -89,7 +94,10 @@ class DashboardController extends Controller
                 'fees' => round((float) $trades->sum('pnl_fee'), 2),
                 // The same figures after exchange fees (2026-11-30): a trade
                 // that won on price and lost through its fee is a loss here.
-                'net' => $this->assetStats($trades, 'pnl_net') + ['return_pct' => $share($trades, 'day_share')],
+                'net' => $this->assetStats($trades, 'pnl_net') + [
+                    'return_pct' => $share($trades, 'day_share'),
+                    'max_drawdown_pct' => ReturnCalculator::maxDrawdown($trades->pluck('day_share')),
+                ],
                 'equity_series' => $series,
             ];
         }

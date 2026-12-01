@@ -797,19 +797,16 @@ class AdminInsights
         $customers = $inRange($this->strategyTrades('customers', $exchange));
         $names = UserCredential::whereIn('uni_id', $customers->pluck('uni_id')->unique())
             ->pluck('name', 'uni_id');
-        $capital = $this->customerAccounts()->whereNull('deleted_at')
-            ->groupBy('uni_id')->map(fn ($r) => (float) $r->sum('balance'));
-        $masterCapital = (float) $this->masterAccounts()->whereNull('deleted_at')->sum('balance');
 
         $compare = [];
         foreach ($master->concat($customers)->pluck('strategy')->unique() as $strategy) {
             $m = $master->where('strategy', $strategy);
             $mTrades = (int) $m->sum('increments');
-            $mStats = $this->tradeStats($m, $masterCapital);
+            $mStats = $this->tradeStats($m);
 
             $rows = $customers->where('strategy', $strategy)->groupBy('uni_id')
-                ->map(function (Collection $t, $uni) use ($mTrades, $capital, $names) {
-                    $stats = $this->tradeStats($t, (float) ($capital[$uni] ?? 0));
+                ->map(function (Collection $t, $uni) use ($mTrades, $names) {
+                    $stats = $this->tradeStats($t);
 
                     return [
                         'uni_id' => $uni,
@@ -826,7 +823,6 @@ class AdminInsights
                 'customers_avg' => [
                     'customers' => $rows->count(),
                     'win_rate' => $rows->whereNotNull('win_rate')->avg('win_rate'),
-                    'return_pct' => $rows->whereNotNull('return_pct')->avg('return_pct'),
                     'participation' => $rows->whereNotNull('participation')->avg('participation'),
                 ],
                 'customers' => $rows->take(15),
@@ -841,9 +837,13 @@ class AdminInsights
     // ------------------------------------------------------------------
 
     /**
-     * @return array{win_rate: float|null, pnl: float, return_pct: float|null}
+     * Win rate and dollars. No % (2026-12-01): it divided by TODAY's balance,
+     * a second way of measuring a return that nothing showed; every % comes
+     * from ReturnCalculator.
+     *
+     * @return array{win_rate: float|null, pnl: float}
      */
-    private function tradeStats(Collection $trades, float $capital): array
+    private function tradeStats(Collection $trades): array
     {
         $n = $trades->count();
         $pnl = (float) $trades->sum(fn ($t) => (float) ($t['realized_pnl'] ?? 0));
@@ -851,9 +851,6 @@ class AdminInsights
         return [
             'win_rate' => $n ? round($trades->filter(fn ($t) => (float) ($t['realized_pnl'] ?? 0) > 0)->count() / $n * 100, 1) : null,
             'pnl' => round($pnl, 2),
-            // Over TODAY's balance — a rough "how much did it move this
-            // account", good for comparing like with like, not a track record.
-            'return_pct' => $capital > 0 ? round($pnl / $capital * 100, 2) : null,
         ];
     }
 

@@ -187,11 +187,8 @@ class AnalyticsController extends Controller
         // the page presents is what the table holds. All-time and chip-free on
         // purpose: a stored day is the calendar's day, whatever this view is
         // narrowed to; the card decides which days to add.
-        $this->returns->sync(
-            $uniId,
-            $exchange,
-            UserStatsService::dailyReturns($everyTrade, $transactions, $accounts),
-        );
+        $allDays = UserStatsService::dailyReturns($everyTrade, $transactions, $accounts);
+        $this->returns->sync($uniId, $exchange, $allDays);
         $dailyReturns = $this->returns->read($uniId, $exchange);
 
         $tradingDays = $dailyPnl->count();
@@ -314,8 +311,13 @@ class AnalyticsController extends Controller
         // its fee is a win on one basis and a loss on the other.
         $quality = $this->quality($past, 'pnl_gross');
         $qualityNet = $this->quality($past, 'pnl_net');
-        $risk = $this->risk($dailyPnl, $baseline);
-        $riskNet = $this->risk($dailyPnlNet, $baseline);
+        // The days in view's % (saved days, or the chips' share of them) —
+        // what the drawdown % is measured on, like Total Return.
+        $viewPct = fn (string $key) => $dailyPnl->keys()->map(
+            fn ($date) => $chipFiltered ? ($dailyPctFiltered[$date][$key] ?? null) : ($allDays[$date][$key] ?? null)
+        )->all();
+        $risk = $this->risk($dailyPnl, $baseline, $viewPct('pct_gross'));
+        $riskNet = $this->risk($dailyPnlNet, $baseline, $viewPct('pct'));
 
         return response()->json([
             'success' => true,
@@ -405,27 +407,25 @@ class AnalyticsController extends Controller
      * @param  Collection<string, float>  $dailyPnl
      * @return array<string, int|float|null>
      */
-    private function risk(Collection $dailyPnl, float $baseline): array
+    /**
+     * @param  list<float|null>  $dayPcts  the same days' % (ReturnCalculator), oldest first
+     */
+    private function risk(Collection $dailyPnl, float $baseline, array $dayPcts): array
     {
-        // Drawdown on the cumulative daily P&L curve, seeded at baseline.
-        $equity = $baseline;
-        $peak = $baseline;
+        // Drawdown in dollars on the cumulative daily P&L curve.
+        $equity = 0.0;
+        $peak = 0.0;
         $maxDrawdownAbs = 0.0;
-        $peakAtMaxDrawdown = $baseline;
         foreach ($dailyPnl as $pnl) {
             $equity += $pnl;
-            if ($equity > $peak) {
-                $peak = $equity;
-            }
-            $drawdown = $peak - $equity;
-            if ($drawdown > $maxDrawdownAbs) {
-                $maxDrawdownAbs = $drawdown;
-                $peakAtMaxDrawdown = $peak;
-            }
+            $peak = max($peak, $equity);
+            $maxDrawdownAbs = max($maxDrawdownAbs, $peak - $equity);
         }
-        $maxDrawdownPct = $peakAtMaxDrawdown > 0
-            ? round($maxDrawdownAbs / $peakAtMaxDrawdown * 100, 2)
-            : null;
+        // …and in % on the curve Total Return draws: the deepest fall of the
+        // days' % added, in percentage points (2026-12-01; it was the dollar
+        // drawdown over a capital walk seeded at deposits − withdrawals).
+        $measured = array_filter($dayPcts, fn ($p) => $p !== null);
+        $maxDrawdownPct = $measured ? ReturnCalculator::maxDrawdown($dayPcts) : null;
 
         // Streaks: longest runs of consecutive winning / losing days.
         $streaks = $this->stats->dayStreaks($dailyPnl);

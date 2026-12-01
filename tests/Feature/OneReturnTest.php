@@ -165,4 +165,29 @@ class OneReturnTest extends EngineTestCase
             ->assertOk()->json('rows');
         $this->assertEquals(1.98, collect($binanceEarnings)->firstWhere('role', 'master')['months']['2026-11']['pct']);
     }
+
+    /**
+     * Max drawdown is measured on the same curve on every screen: the days'
+     * % added. +2%, −3%, +1% on one account: the sum reads 2, −1, 0, so the
+     * deepest fall is 3 points from the high of 2.
+     */
+    public function test_max_drawdown_reads_the_same_on_every_screen(): void
+    {
+        Carbon::setTestNow('2026-11-20 12:00:00');
+        $user = $this->makeUser(['name' => 'Dee Sample']);
+        $acc = $this->makeAccount($user, ['initial_deposit' => 1000, 'balance' => 1000, 'created_at' => '2026-10-01 00:00:00']);
+        $this->close('binance', $acc, '2026-11-03 10:00:00', 20, 1000);     // +2%
+        $this->close('binance', $acc, '2026-11-04 10:00:00', -30.6, 1020);  // −3%
+        $this->close('binance', $acc, '2026-11-05 10:00:00', 9.894, 989.4); // +1%
+
+        $dashboard = $this->getJson('/api/dashboard/summary', $this->headersFor($user))->assertOk()->json('summary.metrics');
+        $this->assertEquals(-3.0, $dashboard['max_drawdown_net']);
+
+        $analytics = $this->getJson('/api/analytics', $this->headersFor($user))->assertOk()->json('analytics');
+        $this->assertEquals(3.0, $analytics['risk_net']['max_drawdown_pct']);
+
+        $asset = $this->getJson('/api/dashboard/asset-performance', $this->headersFor($user))->assertOk()->json('assets.0');
+        $this->assertEquals(3.0, $asset['net']['max_drawdown_pct']);
+        $this->assertEquals(0.0, $asset['net']['return_pct']);   // 2 − 3 + 1
+    }
 }

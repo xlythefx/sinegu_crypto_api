@@ -259,58 +259,6 @@ class UserStatsService
     }
 
     /**
-     * Max drawdown, as a NEGATIVE percentage, measured on the cumulative
-     * realized-P&L curve seeded at the account's capital base.
-     *
-     * Deliberately NOT measured on buildEquityCurve()'s output, which is what
-     * this replaced. That curve is a replay of FUNDING plus trades starting
-     * from zero, and each half of it breaks a drawdown in its own way:
-     *
-     *  - **The denominator was whatever the running peak happened to be at the
-     *    time.** The live master's first closed trade (2026-05-11) was +2.52
-     *    and its first RECORDED deposit did not land until 2026-07-01, so the
-     *    peak was still $2.52 when a −82.30 trade closed two days later, and
-     *    the dashboard published **−3392.46%**. A drawdown divided by the first
-     *    trade's own profit describes nothing about the account.
-     *  - **Funding sat inside the curve**, so taking capital OUT scored as
-     *    losing it. A withdrawal is not a drawdown.
-     *
-     * Seeded at $baseline — net deposits, the same `pct_base` every other
-     * percentage on the card divides by and the same baseline
-     * AnalyticsController seeds — so `/dashboard` and `/dashboard/analytics`
-     * stop publishing two different drawdowns for one account.
-     *
-     * The percentage is taken against the peak AT THE TROUGH, not the highest
-     * peak ever reached: a later run-up must not shrink a drawdown that already
-     * happened.
-     *
-     * @param  list<float>  $dailyPnl  net realized P&L per trading day, ascending
-     */
-    public static function maxDrawdownPct(array $dailyPnl, float $baseline): float
-    {
-        if ($baseline <= 0) {
-            return 0.0;
-        }
-
-        $equity = $baseline;
-        $peak = $baseline;
-        $worst = 0.0;
-        $peakAtWorst = $baseline;
-        foreach ($dailyPnl as $pnl) {
-            $equity += $pnl;
-            $peak = max($peak, $equity);
-            if ($peak - $equity > $worst) {
-                $worst = $peak - $equity;
-                $peakAtWorst = $peak;
-            }
-        }
-
-        $pct = round($worst / $peakAtWorst * 100, 2);
-
-        return $pct > 0 ? -$pct : 0.0;
-    }
-
-    /**
      * Win rate, profit factor, expectancy and average R:R of closed trades on
      * ONE basis: `pnl_gross` (before exchange fees) or `pnl_net` (after), the
      * fields withFeeBasis() stamps. A trade that won on price and lost only
@@ -502,15 +450,17 @@ class UserStatsService
         $ratios = self::tradeRatios($past, 'pnl_gross');
         $ratiosNet = self::tradeRatios($past, 'pnl_net');
 
-        // Drawdown is measured on the curve the user is looking at, so its
-        // baseline is that curve's own starting level — equity BEFORE any of
-        // the realized P&L was made — not the deposits figure. The two differ whenever
-        // `initial_deposit` is set, and the curve is the honest denominator:
-        // a dip is only meaningful against the capital it dipped from. Both
-        // curves start at the same level; each basis walks its own daily P&L.
-        $start = $equity - $realized;
-        $maxDrawdown = self::maxDrawdownPct($dailyGross->values()->all(), $start);
-        $maxDrawdownNet = self::maxDrawdownPct($dailyPnl->values()->all(), $start);
+        // The days' % — ReturnCalculator, the one computation every % uses —
+        // read by the drawdown below and by `returns`.
+        $days = ReturnCalculator::days($past, $transactions, $accounts);
+
+        // Max drawdown on the same curve Total Return draws: the deepest fall
+        // of the days' % added, in percentage points (2026-12-01; it was a
+        // dollar walk over a capital figure). Negative, like before; each
+        // basis on its own days.
+        $drawdown = fn (string $key) => -ReturnCalculator::maxDrawdown(array_column($days, $key)) ?: 0.0;
+        $maxDrawdown = $drawdown('pct_gross');
+        $maxDrawdownNet = $drawdown('pct');
 
         $sharpe = self::sharpeFromCurve(array_map(
             fn (array $p) => ['equity' => $p['equity_gross']],
@@ -622,7 +572,7 @@ class UserStatsService
 
         // The % beside every one of those dollars — ReturnCalculator, the
         // calendar's own days added (2026-12-01; until then P&L ÷ deposits).
-        $returns = self::periodReturns(ReturnCalculator::days($past, $transactions, $accounts));
+        $returns = self::periodReturns($days);
 
         return [
             'exchange' => $exchange ?? 'all',

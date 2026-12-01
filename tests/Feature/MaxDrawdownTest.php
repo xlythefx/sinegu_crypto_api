@@ -2,70 +2,45 @@
 
 namespace Tests\Feature;
 
-use App\Services\UserStatsService;
+use App\Services\Returns\ReturnCalculator;
 use Tests\TestCase;
 
 /**
- * UserStatsService::maxDrawdownPct — the dashboard's Max Drawdown cell.
+ * ReturnCalculator::maxDrawdown — every Max Drawdown % on the platform
+ * (dashboard, Performance Analytics, Positions, Asset Performance) since
+ * 2026-12-01: the deepest fall of the running sum of the days' % (or a coin's
+ * trade shares) from its high so far, in percentage points — the same curve
+ * Total Return draws. It used to be a dollar walk divided by a capital figure
+ * (the live master once read −3392.46% on it, and a withdrawal moved it).
  *
- * The property under test is what the metric is measured ON: cumulative
- * realized P&L over a real capital base, never the equity curve. Measuring it
- * on the equity curve published −3392.46% for the live master, because that
- * curve starts at zero and its running peak was the first trade's own $2.52
- * profit when an −82.30 trade closed two days later.
- *
- * Expected figures are derived by hand from the rules, not read back out of
- * the implementation.
+ * Expected figures are derived by hand from the rule.
  */
 class MaxDrawdownTest extends TestCase
 {
-    public function test_the_loss_is_measured_against_capital_not_against_the_first_trade(): void
+    public function test_the_deepest_fall_of_the_added_days_from_their_high(): void
     {
-        // The live master's opening days: +2.52 on 2026-05-11, then −82.30 on
-        // 2026-05-13, with no funding recorded until July. On $1,000 of capital
-        // that is a $82.30 dip from a $1,002.52 peak = 8.21%, not 3392%.
-        $this->assertSame(
-            -8.21,
-            UserStatsService::maxDrawdownPct([2.52, -82.30], 1000.0),
-        );
-    }
-
-    public function test_a_withdrawal_cannot_register_as_a_drawdown(): void
-    {
-        // Funding is not part of the input at all, which is the point: the
-        // master withdrew 8,162.73 on 2026-08-28 and that must not read as a
-        // loss. Winning days only => no drawdown.
-        $this->assertSame(
-            0.0,
-            UserStatsService::maxDrawdownPct([100.0, 200.0, 14.5], 5915.78),
-        );
-    }
-
-    public function test_the_percentage_uses_the_peak_at_the_trough_not_the_final_peak(): void
-    {
-        // 1000 -> 1100 (peak) -> 1050 (trough, −50) -> 1550.
-        // 50 / 1100 = 4.55%. Dividing by the eventual 1550 peak would understate
-        // a drawdown that had already happened.
-        $this->assertSame(
-            -4.55,
-            UserStatsService::maxDrawdownPct([100.0, -50.0, 500.0], 1000.0),
-        );
+        // Sum reads 3, 2, 0, 5: down 3 points from the high of 3.
+        $this->assertSame(3.0, ReturnCalculator::maxDrawdown([3.0, -1.0, -2.0, 5.0]));
     }
 
     public function test_the_deepest_dip_wins_not_the_first_one(): void
     {
-        // 1000 -> 990 (−10) -> 1000 -> 900. The second dip is 100 off a peak of
-        // 1000 = 10%.
-        $this->assertSame(
-            -10.0,
-            UserStatsService::maxDrawdownPct([-10.0, 10.0, -100.0], 1000.0),
-        );
+        // 1, 0 (−1), 2, −3 (−5 from the high of 2).
+        $this->assertSame(5.0, ReturnCalculator::maxDrawdown([1.0, -1.0, 2.0, -5.0]));
     }
 
-    public function test_no_capital_base_yields_no_drawdown_rather_than_a_division(): void
+    public function test_the_fall_counts_from_the_high_not_from_zero(): void
     {
-        // The degenerate account: nothing funded, nothing to measure against.
-        $this->assertSame(0.0, UserStatsService::maxDrawdownPct([-50.0], 0.0));
-        $this->assertSame(0.0, UserStatsService::maxDrawdownPct([], 1000.0));
+        // 0.25 then −0.82: 1.07 points below the high of 0.25.
+        $this->assertSame(1.07, ReturnCalculator::maxDrawdown([0.25, -1.07]));
+        // Losing from the first day: the high is the starting 0.
+        $this->assertSame(1.5, ReturnCalculator::maxDrawdown([-1.0, -0.5]));
+    }
+
+    public function test_never_falling_is_zero_and_unmeasured_days_are_skipped(): void
+    {
+        $this->assertSame(0.0, ReturnCalculator::maxDrawdown([1.0, 2.0, 0.5]));
+        $this->assertSame(0.0, ReturnCalculator::maxDrawdown([]));
+        $this->assertSame(2.0, ReturnCalculator::maxDrawdown([1.0, null, -2.0, 1.0]));
     }
 }

@@ -197,6 +197,34 @@ final class ReturnCalculator
         ];
     }
 
+    /**
+     * Max drawdown on the same curve Total Return draws (2026-12-01): the
+     * deepest fall of the running sum of a series of % — days, or one coin's
+     * trade shares — from its high so far, in percentage points. Positive;
+     * 0 = it never fell. Nulls are skipped. Oldest first.
+     *
+     * Example: days +3, −1, −2, +5 → the sum reads 3, 2, 0, 5: a fall of 3
+     * points from the high of 3. Never divided by a balance, so a deposit or
+     * withdrawal cannot move it, and it reads in the same points as Total
+     * Return beside it.
+     *
+     * @param  iterable<float|null>  $pcts
+     */
+    public static function maxDrawdown(iterable $pcts): float
+    {
+        $sum = $peak = $worst = 0.0;
+        foreach ($pcts as $p) {
+            if ($p === null) {
+                continue;
+            }
+            $sum += (float) $p;
+            $peak = max($peak, $sum);
+            $worst = max($worst, $peak - $sum);
+        }
+
+        return round($worst, 2);
+    }
+
     /** The UTC day a stored timestamp falls on — every day bucket uses it. */
     public static function day(mixed $timestamp): string
     {
