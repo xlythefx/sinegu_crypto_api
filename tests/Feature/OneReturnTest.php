@@ -139,6 +139,46 @@ class OneReturnTest extends EngineTestCase
     }
 
     /**
+     * A demo account beside real money is left out of "All" (2026-12-05).
+     * The master's All pooled his ~$99,762 Bybit DEMO account with his real
+     * Binance one: Current Capital read ~$109k, and every day's % was weighted
+     * by the play money (+0.21% for a +1.60% November). Binance 10,000, +100
+     * on 3 Nov sized on 10,000 = +1.00%, whatever the demo account holds; the
+     * demo account still shows when its own venue is picked.
+     */
+    public function test_a_demo_account_beside_real_money_is_left_out_of_all(): void
+    {
+        Carbon::setTestNow('2026-11-20 12:00:00');
+        Cache::flush();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $user = $this->makeUser(['type' => 'master', 'name' => 'Dee Sample']);
+        $since = ['created_at' => '2026-10-01 00:00:00'];
+        $binance = $this->makeAccount($user, ['initial_deposit' => 10000, 'balance' => 10100] + $since);
+        $this->makeAccount($user, ['initial_deposit' => 99762.72, 'balance' => 99762.72, 'demo' => 1] + $since, 'bybit');
+        $this->close('binance', $binance, '2026-11-03 10:00:00', 100, 10000);
+
+        $analytics = $this->getJson('/api/analytics', $this->headersFor($user))->assertOk()->json('analytics');
+        $this->assertEquals(10100, $analytics['current_capital']);
+        $this->assertEquals(1.0, self::sumDays($analytics['daily_returns']));
+        $this->assertEquals(10000, $analytics['initial_deposit']);
+
+        $calendar = $this->getJson('/api/dashboard/daily-pnl', $this->headersFor($user))->assertOk()->json('days');
+        $this->assertEquals(1.0, $calendar['2026-11-03']['pct']);
+
+        $adminView = $this->getJson("/api/admin/users/{$user}/analytics", $this->headersFor($admin))
+            ->assertOk()->json('analytics');
+        $this->assertEquals(1.0, self::sumDays($adminView['daily_returns']));
+
+        $earnings = $this->getJson('/api/admin/insights/monthly-earnings', $this->headersFor($admin))
+            ->assertOk()->json('rows');
+        $this->assertEquals(1.0, collect($earnings)->firstWhere('name', 'Dee Sample')['months']['2026-11']['pct']);
+
+        // On its own venue the demo account is what there is to show.
+        $bybit = $this->getJson('/api/analytics?exchange=bybit', $this->headersFor($user))->assertOk()->json('analytics');
+        $this->assertEquals(99762.72, $bybit['current_capital']);
+    }
+
+    /**
      * The master: its calendar, Monthly earnings and the PUBLIC track record
      * (home page + Telegram recaps) — the three that disagreed on November.
      */

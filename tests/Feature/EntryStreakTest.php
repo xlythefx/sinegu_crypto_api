@@ -207,9 +207,16 @@ class EntryStreakTest extends EngineTestCase
         $this->assertSame(1, $summary['accounts']);
         $this->assertSame(1, $summary['demo_accounts']);
 
+        // Real money beside it: "All" is the real account alone since
+        // 2026-12-05 (`UserStatsService::realMoneyFirst`); the demo one is
+        // still there when its own exchange is picked.
         $this->makeAccount($owner, [], 'bybit');
         $summary = $this->getJson('/api/dashboard/summary', $this->headersFor($owner))->assertOk()->json('summary');
-        $this->assertSame(2, $summary['accounts']);
+        $this->assertSame(1, $summary['accounts']);
+        $this->assertSame(0, $summary['demo_accounts']);
+
+        $summary = $this->getJson('/api/dashboard/summary?exchange=binance', $this->headersFor($owner))->assertOk()->json('summary');
+        $this->assertSame(1, $summary['accounts']);
         $this->assertSame(1, $summary['demo_accounts']);
     }
 }

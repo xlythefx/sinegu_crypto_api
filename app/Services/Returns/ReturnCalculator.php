@@ -225,6 +225,60 @@ final class ReturnCalculator
         return round($worst, 2);
     }
 
+    /**
+     * Sharpe, Sortino and volatility of a series of daily % (2026-12-05) —
+     * the days Total Return adds, so the risk figures describe the same days
+     * as the return beside them, on the dashboard and on Performance
+     * Analytics alike.
+     *
+     * Until then Analytics walked its own curve seeded at deposits −
+     * withdrawals (a customer who withdrew most of the account read 1,125%
+     * volatility against a real ~16%) and the dashboard walked a third one,
+     * so the master's Sharpe read 2.38, 2.21 and — on the daily % — 1.32.
+     *
+     * Annualised with √252 over the days that traded; sample deviation
+     * (n − 1). Sortino divides by the downside deviation over every day.
+     * Null, never 0, when there is nothing to measure: fewer than two days,
+     * no deviation, or no losing day (Sortino). Nulls are skipped.
+     *
+     * @param  iterable<float|null>  $pcts  daily % (1.5 = +1.5%), oldest first
+     * @return array{volatility: ?float, sharpe: ?float, sortino: ?float}
+     */
+    public static function ratios(iterable $pcts): array
+    {
+        $xs = [];
+        foreach ($pcts as $p) {
+            if ($p !== null) {
+                $xs[] = (float) $p;
+            }
+        }
+        $n = count($xs);
+        $out = ['volatility' => null, 'sharpe' => null, 'sortino' => null];
+        if ($n < 2) {
+            return $out;
+        }
+
+        $mean = array_sum($xs) / $n;
+        $sumSq = $downSq = 0.0;
+        foreach ($xs as $x) {
+            $sumSq += ($x - $mean) ** 2;
+            $downSq += min($x, 0.0) ** 2;
+        }
+        $sd = sqrt($sumSq / ($n - 1));
+        $downside = sqrt($downSq / $n);
+        $annualize = sqrt(252);
+
+        if ($sd > 1e-12) {
+            $out['volatility'] = round($sd * $annualize, 2);
+            $out['sharpe'] = round($mean / $sd * $annualize, 2);
+        }
+        if ($downside > 1e-12) {
+            $out['sortino'] = round($mean / $downside * $annualize, 2);
+        }
+
+        return $out;
+    }
+
     /** The UTC day a stored timestamp falls on — every day bucket uses it. */
     public static function day(mixed $timestamp): string
     {

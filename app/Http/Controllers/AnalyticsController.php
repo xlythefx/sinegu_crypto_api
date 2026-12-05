@@ -19,7 +19,6 @@ class AnalyticsController extends Controller
 
     /** Transfers counted in the Capital Flow card's dollar totals; anything
      *  else (a BNB fee top-up) is listed in its own coin and left out. */
-    private const DOLLAR_CURRENCIES = ['USDT', 'USDC', 'USD', 'FDUSD', 'BUSD'];
 
     /** The card lists every transfer; this only bounds the payload. */
     private const FLOW_LIST_LIMIT = 200;
@@ -128,14 +127,14 @@ class AnalyticsController extends Controller
             ->all();
 
         // ---- Capital & returns ----------------------------------------
-        // `baseline` (deposits − withdrawals, all time) seeds the risk walk
-        // below and is shown as a capital figure. It is never a return's
-        // denominator any more: every % on this page is ReturnCalculator's
-        // (2026-12-01 — `total_return_pct` and Return on Deposit divided by
-        // lifetime money, which a withdrawal inflated).
-        $deposits = (float) $transactions->where('type', 'DEPOSIT')->sum('amount');
-        $withdrawals = (float) $transactions->where('type', 'WITHDRAWAL')->sum('amount');
-        $baseline = $deposits - $withdrawals;
+        // `baseline` = dollar deposits − withdrawals, all time. Kept for older
+        // pages only: it is no longer a return's denominator (2026-12-01),
+        // the risk ratios' seed (2026-12-05, ReturnCalculator::ratios) or
+        // the cumulative chart's starting level (2026-12-05).
+        $dollarTx = $transactions->filter(fn ($t) => UserStatsService::isDollarTransfer($t));
+        $dollarIn = (float) $dollarTx->where('type', 'DEPOSIT')->sum('amount');
+        $dollarOut = (float) $dollarTx->where('type', 'WITHDRAWAL')->sum('amount');
+        $baseline = $dollarIn - $dollarOut;
 
         $currentCapital = (float) $accounts->sum('balance');
         $totalUnrealized = (float) $accounts->sum('unrealized_pnl');
@@ -239,7 +238,9 @@ class AnalyticsController extends Controller
             ];
         }
 
-        // ---- Per-symbol breakdown (top 12 by |realized P&L|) ----------
+        // ---- Per-symbol breakdown (every coin, by |realized P&L|) -------
+        // No top-12 cut any more (2026-12-05): the donut's total is the sum of
+        // what it is handed, so a 13th coin would have silently left it.
         $bySymbol = [];
         foreach ($past->groupBy('symbol') as $symbol => $rows) {
             $bySymbol[] = [
@@ -251,7 +252,6 @@ class AnalyticsController extends Controller
             ];
         }
         usort($bySymbol, fn ($a, $b) => abs($b['realized_pnl']) <=> abs($a['realized_pnl']));
-        $bySymbol = array_slice($bySymbol, 0, 12);
 
         // ---- Per-exchange: one entry per venue in scope ----------------
         // `accounts` is what lets the page tell "this venue made nothing" from
@@ -270,12 +270,9 @@ class AnalyticsController extends Controller
         // five, so a customer's big early deposits were never on screen), each
         // with its currency. A BNB top-up for the fee discount is a coin
         // amount, not dollars: until then "0.0196 BNB" printed as "+$0.02".
-        // The card's dollar totals count dollar currencies only; `baseline`
-        // above is unchanged, so no other figure on the page moves.
-        $isDollar = fn ($t) => in_array(strtoupper((string) ($t->currency ?: 'USDT')), self::DOLLAR_CURRENCIES, true);
-        $dollarTx = $transactions->filter($isDollar);
-        $dollarIn = (float) $dollarTx->where('type', 'DEPOSIT')->sum('amount');
-        $dollarOut = (float) $dollarTx->where('type', 'WITHDRAWAL')->sum('amount');
+        // The card's dollar totals count dollar currencies only, like
+        // `baseline` and the daily flows (UserStatsService::isDollarTransfer).
+        $isDollar = fn ($t) => UserStatsService::isDollarTransfer($t);
 
         $flowRows = $transactions->whereIn('type', ['DEPOSIT', 'WITHDRAWAL']);
         $recentFlows = $flowRows
@@ -316,8 +313,8 @@ class AnalyticsController extends Controller
         $viewPct = fn (string $key) => $dailyPnl->keys()->map(
             fn ($date) => $chipFiltered ? ($dailyPctFiltered[$date][$key] ?? null) : ($allDays[$date][$key] ?? null)
         )->all();
-        $risk = $this->risk($dailyPnl, $baseline, $viewPct('pct_gross'));
-        $riskNet = $this->risk($dailyPnlNet, $baseline, $viewPct('pct'));
+        $risk = $this->risk($dailyPnl, $viewPct('pct_gross'));
+        $riskNet = $this->risk($dailyPnlNet, $viewPct('pct'));
 
         return response()->json([
             'success' => true,
@@ -388,8 +385,13 @@ class AnalyticsController extends Controller
         $count = $past->count();
 
         return [
+            // Every closed trade, breakeven ones included (2026-12-05): the
+            // card printed wins + losses, so a trade that closed at exactly
+            // $0 vanished from "Total Trades" (284 against 289 elsewhere).
+            'trades' => $count,
             'wins' => $wins->count(),
             'losses' => $losses->count(),
+            'even' => $count - $wins->count() - $losses->count(),
             'win_rate' => $count ? round($wins->count() / $count * 100, 2) : 0.0,
             'profit_factor' => $lost > 0 ? round($won / $lost, 2) : null,
             'avg_win' => $wins->count() ? round($won / $wins->count(), 2) : 0.0,
@@ -405,12 +407,10 @@ class AnalyticsController extends Controller
      * series (ascending by day) — the before-fees or the after-fees one.
      *
      * @param  Collection<string, float>  $dailyPnl
+     * @param  list<float|null>  $dayPcts  the same days' % (ReturnCalculator), oldest first
      * @return array<string, int|float|null>
      */
-    /**
-     * @param  list<float|null>  $dayPcts  the same days' % (ReturnCalculator), oldest first
-     */
-    private function risk(Collection $dailyPnl, float $baseline, array $dayPcts): array
+    private function risk(Collection $dailyPnl, array $dayPcts): array
     {
         // Drawdown in dollars on the cumulative daily P&L curve.
         $equity = 0.0;
@@ -430,59 +430,19 @@ class AnalyticsController extends Controller
         // Streaks: longest runs of consecutive winning / losing days.
         $streaks = $this->stats->dayStreaks($dailyPnl);
 
-        // Return-based ratios from daily fractional returns: walk an equity
-        // curve seeded at baseline; each day's return is pnl / equity BEFORE
-        // that day's P&L. Days with equity <= 0 are skipped (no meaningful
-        // return when underwater / no capital).
-        $returns = [];
-        $equityR = $baseline;
-        foreach ($dailyPnl as $pnl) {
-            if ($equityR > 0) {
-                $returns[] = $pnl / $equityR;
-            }
-            $equityR += $pnl;
-        }
+        // Sharpe, Sortino and volatility on the same days' % as Total Return
+        // and the drawdown above (ReturnCalculator::ratios, 2026-12-05) — the
+        // dashboard reads the same function. They used to walk a curve seeded
+        // at deposits − withdrawals, which a withdrawal shrank: 1,125%
+        // "volatility" for a customer whose days moved ~1%.
+        ['volatility' => $volatility, 'sharpe' => $sharpe, 'sortino' => $sortino]
+            = ReturnCalculator::ratios($dayPcts);
 
-        $n = count($returns);
-        $annualize = sqrt(252);
-        $volatility = null;
-        $sharpe = null;
-        $sortino = null;
-        $riskScore = null;
-
-        if ($n >= 2) {
-            $mean = array_sum($returns) / $n;
-
-            // Sample standard deviation (denominator n-1).
-            $sumSq = 0.0;
-            foreach ($returns as $r) {
-                $sumSq += ($r - $mean) ** 2;
-            }
-            $sd = sqrt($sumSq / ($n - 1));
-
-            if ($sd > 0) {
-                $volatility = round($sd * $annualize * 100, 2);
-                $sharpe = round(($mean / $sd) * $annualize, 2);
-            }
-
-            // Downside deviation: sqrt( sum(min(r,0)^2) / n ). No losing
-            // days => 0 => Sortino undefined (null, not infinite).
-            $downSq = 0.0;
-            foreach ($returns as $r) {
-                $downSq += (min($r, 0.0)) ** 2;
-            }
-            $downsideDev = sqrt($downSq / $n);
-            if ($downsideDev > 0) {
-                $sortino = round(($mean / $downsideDev) * $annualize, 2);
-            }
-
-            // Composite 0-100 heuristic (higher = better): centred at 55,
-            // rewards Sharpe, penalises drawdown depth. Clamped to [0,100].
-            if ($sharpe !== null) {
-                $rawScore = 55 + 12 * $sharpe - 0.4 * abs($maxDrawdownPct ?? 0);
-                $riskScore = round(max(0.0, min(100.0, $rawScore)), 2);
-            }
-        }
+        // Composite 0-100 heuristic (higher = better): centred at 55,
+        // rewards Sharpe, penalises drawdown depth. Clamped to [0,100].
+        $riskScore = $sharpe === null
+            ? null
+            : round(max(0.0, min(100.0, 55 + 12 * $sharpe - 0.4 * abs($maxDrawdownPct ?? 0))), 2);
 
         return [
             'max_drawdown_abs' => round($maxDrawdownAbs, 2),

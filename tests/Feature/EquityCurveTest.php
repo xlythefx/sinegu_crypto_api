@@ -89,32 +89,6 @@ class EquityCurveTest extends TestCase
         $this->assertStringStartsWith('2026-05-01T23:59:59', $curve[0]['at']);
     }
 
-    /** @param list<float> $equities */
-    private function sharpe(array $equities): ?float
-    {
-        return UserStatsService::sharpeFromCurve(
-            array_map(fn (float $e) => ['equity' => $e], $equities),
-        );
-    }
-
-    public function test_sharpe_is_measured_on_returns_so_account_size_cancels(): void
-    {
-        // Daily returns +10% then +20%: mean 0.15, population σ 0.05,
-        // 0.15 / 0.05 * sqrt(252) = 3 * 15.8745 = 47.62.
-        $this->assertSame(47.62, $this->sharpe([100.0, 110.0, 132.0]));
-
-        // The same two returns on an account 100x larger must score identically
-        // — the old dollar-based version scored it 100x differently.
-        $this->assertSame(47.62, $this->sharpe([10000.0, 11000.0, 13200.0]));
-    }
-
-    public function test_sharpe_is_null_when_there_is_nothing_to_measure(): void
-    {
-        $this->assertNull($this->sharpe([1000.0]));           // no returns
-        $this->assertNull($this->sharpe([1000.0, 1010.0]));   // one return
-        $this->assertNull($this->sharpe([100.0, 110.0, 121.0])); // flat +10%, no deviation
-    }
-
     public function test_the_opening_point_reflects_real_capital_not_the_first_trade(): void
     {
         // The regression this model replaced: the live master's first closed

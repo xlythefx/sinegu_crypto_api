@@ -70,6 +70,17 @@ class UserStatsService
      * Who may TRADE is a separate question, answered by EngineController
      * (enabled + non-sandbox + owner not suspended). Billing is likewise
      * independent — invoices are generated per account, demo opt-in.
+     *
+     * **Real money wins (2026-12-05).** When the scope holds a real-money
+     * account, demo accounts in it are left out: the master's "All
+     * exchanges" pooled his Bybit DEMO account (~$99,762 of play money) with
+     * his real Binance one, so Current Capital read ~$109k against ~$9k real,
+     * every % was weighted 10:1 towards a demo account that never traded, and
+     * November read +0.21% beside Monthly earnings' +1.60%. A demo account
+     * still shows on its own — the scope of its venue (`?exchange=bybit`), or
+     * a user whose accounts are all demo — so the $0.00-beside-real-P&L
+     * problem above cannot come back: the trades and the balance always
+     * describe the same accounts.
      */
     public function displayAccounts(string $uniId, ?string $exchange = null): Collection
     {
@@ -84,7 +95,18 @@ class UserStatsService
             );
         }
 
-        return $rows->values();
+        return self::realMoneyFirst($rows)->values();
+    }
+
+    /**
+     * The accounts whose money a screen pools: the real-money ones when there
+     * are any, else (all demo) every one. See displayAccounts().
+     */
+    public static function realMoneyFirst(Collection $accounts): Collection
+    {
+        $real = $accounts->filter(fn ($a) => ! (bool) ($a->demo ?? false));
+
+        return $real->isNotEmpty() ? $real : $accounts;
     }
 
     /**
@@ -98,10 +120,8 @@ class UserStatsService
      * that no longer included that account — one screen describing two
      * different sets of money.
      *
-     * Demo accounts deliberately stay IN, for the reason documented on
-     * displayAccounts(): equity and P&L have to agree, and filtering `demo`
-     * here would resurrect the $0.00-equity-vs-real-P&L bug from the other
-     * direction.
+     * Same accounts as displayAccounts(), demo rule included: equity and
+     * P&L have to agree, so the keys never differ from the balances.
      *
      * Prefer pastPositions() / transactions(), which pair each key with its
      * own exchange's table; this flat list is for callers that already know
@@ -286,46 +306,6 @@ class UserStatsService
     }
 
     /**
-     * Annualized Sharpe from the equity curve's daily fractional RETURNS.
-     *
-     * Returns, not dollar P&L: a $50 swing is a different risk on a 500 account
-     * than on a 50,000 one, and the ratio is meant to be comparable between
-     * users. The previous version took mean/σ of daily P&L in dollars and then
-     * divided by an unexplained 10, which published 0.09 for an account the
-     * mother dashboard read at 1.08 — the /10 was a display fudge, not maths.
-     *
-     * Null (rather than 0) when there is nothing to measure: fewer than two
-     * daily returns, or a flat series with no deviation. 0 would read as "we
-     * measured this account and it scored zero".
-     *
-     * @param  list<array{equity: float}>  $curve
-     */
-    public static function sharpeFromCurve(array $curve): ?float
-    {
-        $returns = [];
-        for ($i = 1, $n = count($curve); $i < $n; $i++) {
-            $prev = (float) $curve[$i - 1]['equity'];
-            if ($prev > 0) {
-                $returns[] = ((float) $curve[$i]['equity'] - $prev) / $prev;
-            }
-        }
-
-        $count = count($returns);
-        if ($count < 2) {
-            return null;
-        }
-
-        $mean = array_sum($returns) / $count;
-        $variance = 0.0;
-        foreach ($returns as $r) {
-            $variance += ($r - $mean) ** 2;
-        }
-        $sd = sqrt($variance / $count);
-
-        return $sd > 0 ? round($mean / $sd * sqrt(252), 2) : null;
-    }
-
-    /**
      * Stamp every closed-trade row with BOTH P&L bases, so a screen can show
      * the strategy's result before exchange fees and still say what landed.
      *
@@ -462,11 +442,11 @@ class UserStatsService
         $maxDrawdown = $drawdown('pct_gross');
         $maxDrawdownNet = $drawdown('pct');
 
-        $sharpe = self::sharpeFromCurve(array_map(
-            fn (array $p) => ['equity' => $p['equity_gross']],
-            $curve,
-        ));
-        $sharpeNet = self::sharpeFromCurve($curve);
+        // Sharpe on the same days' % (ReturnCalculator::ratios), the figure
+        // Performance Analytics shows too (2026-12-05; it read the anchored
+        // equity curve here and a deposit-seeded walk there).
+        $sharpe = ReturnCalculator::ratios(array_column($days, 'pct_gross'))['sharpe'];
+        $sharpeNet = ReturnCalculator::ratios(array_column($days, 'pct'))['sharpe'];
 
         $metrics = [
             'net_pnl' => round($realized + $unrealized, 2),
@@ -742,7 +722,23 @@ class UserStatsService
     }
 
     /** The transfer columns a day's % needs: the amount, and whose account it moved. */
-    public const FLOW_COLUMNS = ['api_key', 'type', 'amount', 'created_at'];
+    public const FLOW_COLUMNS = ['api_key', 'type', 'amount', 'currency', 'created_at'];
+
+    /** Currencies a transfer is counted in DOLLARS for (USDT-margined accounts). */
+    public const DOLLAR_CURRENCIES = ['USDT', 'USDC', 'USD', 'FDUSD', 'BUSD'];
+
+    /**
+     * Whether a transfer is dollars (2026-12-05). A BNB top-up for the fee
+     * discount or an MX dust withdrawal is a COIN amount: 0.164 BNB is not
+     * $0.16, and it never reaches the USDT balance the walk is measuring. No
+     * currency on the row (an older one) reads as USDT, as it always did.
+     */
+    public static function isDollarTransfer(object $tx): bool
+    {
+        $currency = strtoupper(trim((string) ($tx->currency ?? '')));
+
+        return $currency === '' || in_array($currency, self::DOLLAR_CURRENCIES, true);
+    }
 
     /**
      * Each trading day's P&L and its % — the figure printed on every P&L
@@ -770,12 +766,18 @@ class UserStatsService
      * below. One map, because a day's transfers must mean the same thing to
      * the chart a customer reads and to the denominator it is measured on.
      *
+     * Dollar transfers only ({@see isDollarTransfer}): a coin amount added
+     * as if it were dollars put "+$0.16" on the chart for 0.164 BNB.
+     *
      * @return array<string, float>
      */
     public static function flowsByDay(Collection $transactions): array
     {
         $flowByDay = [];
         foreach ($transactions as $tx) {
+            if (! self::isDollarTransfer($tx)) {
+                continue;
+            }
             $day = Carbon::parse($tx->created_at)->toDateString();
             $delta = (float) $tx->amount * ($tx->type === 'WITHDRAWAL' ? -1 : 1);
             $flowByDay[$day] = round(($flowByDay[$day] ?? 0.0) + $delta, 2);
