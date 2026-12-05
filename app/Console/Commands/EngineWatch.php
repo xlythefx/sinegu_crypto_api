@@ -12,7 +12,8 @@ use Throwable;
 /**
  * Is the bot engine answering? (2026-11-18, high-risk alerts.) Asks its
  * `/health` directly — never the 60 s cached copy EngineCache keeps, which
- * would hide an outage — every 2 minutes. Two misses in a row (~4 minutes)
+ * would hide an outage — every 5 minutes (:01, :06, …; every 2 until
+ * 2026-12-05, see routes/console.php). Two misses in a row (5–10 minutes)
  * raise a high-risk alert by EMAIL only: the engine owns the Telegram bot, so
  * it cannot post its own outage (pixel-telegram's watch reports a dead unit
  * there). The first answer after that closes the alert by itself.
@@ -73,7 +74,7 @@ class EngineWatch extends Command
             'engine',
             'The trading bot engine is not answering',
             [
-                "The bot engine {$error} on {$misses} checks in a row (every 2 minutes).",
+                "The bot engine {$error} on {$misses} checks in a row (every 5 minutes).",
                 'While it is down NO signal is traded and no open position is closed by the bot — on any account.',
                 'Restart it from Admin → Bot Engine, or on the server: systemctl restart sinegualerts-engine. This alert closes itself when it answers again.',
             ],

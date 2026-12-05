@@ -42,9 +42,17 @@ Schedule::command('payments:watch-tron')->everyMinute()->withoutOverlapping(5);
 Schedule::command('trade-alerts:digest')->hourlyAt(2)->withoutOverlapping(10);
 
 // High-risk alert when the bot engine stops answering (EngineWatch: two misses
-// in a row, emailed; closes itself when it answers). Odd minutes, beside the
-// even-minute jobs.
-Schedule::command('engine:watch')->cron('1-59/2 * * * *')->withoutOverlapping(5);
+// in a row, emailed; closes itself when it answers). Every 5 minutes at :01,
+// :06, :11, … (2026-12-05; it was every odd minute). Every minute already
+// starts one job (apply-pending on even minutes, creatives:poll on odd ones),
+// and on odd minutes this check made it two, so classify-closes, devbot:watch
+// and pnl:daily-returns landing there started three at once (:03, :07, :09…).
+// Minutes ending in 1 or 6 are the only ones no other job uses at any hour
+// (those ending in 0 carry the nightly jobs at 00:10–01:20).
+// It stays its own process on purpose: run inside schedule:run, an
+// unreachable engine segfaulted PHP on the Windows dev box, and an alarm must
+// never be able to take the scheduler down with it.
+Schedule::command('engine:watch')->cron('1-59/5 * * * *')->withoutOverlapping(5);
 
 // The scheduler's own heartbeat (2026-11-22): the error bot's /status reads
 // it, and the PC agent's polls (php-fpm, not cron) notice when it goes quiet —
