@@ -118,10 +118,13 @@ class InvoiceFeeSplitTest extends EngineTestCase
 
         $flows = $this->getJson('/api/analytics')->assertOk()->json('analytics.flows');
 
-        // Dollars only: 0.16 + 1,000.78 + 1,100 = 2,100.93 in; 270 out.
-        $this->assertSame(2100.93, (float) $flows['deposits']);
+        // Dollars only: 0.16 + 1,000.78 + 1,100 = 2,100.94 in; 270 out. The
+        // total is the listed amounts added up (UserStatsService::transferCents,
+        // 2026-12-05); rounding the raw sum instead gave 2,100.93, a cent away
+        // from the list the person can add up themselves.
+        $this->assertSame(2100.94, (float) $flows['deposits']);
         $this->assertSame(270.0, (float) $flows['withdrawals']);
-        $this->assertSame(1830.93, (float) $flows['net_flow']);
+        $this->assertSame(1830.94, (float) $flows['net_flow']);
 
         // Every transfer, newest first — not the last five.
         $this->assertSame(8, $flows['count']);

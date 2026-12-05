@@ -773,18 +773,30 @@ class UserStatsService
      */
     public static function flowsByDay(Collection $transactions): array
     {
-        $flowByDay = [];
+        $cents = [];
         foreach ($transactions as $tx) {
             if (! self::isDollarTransfer($tx)) {
                 continue;
             }
             $day = Carbon::parse($tx->created_at)->toDateString();
-            $delta = (float) $tx->amount * ($tx->type === 'WITHDRAWAL' ? -1 : 1);
-            $flowByDay[$day] = round(($flowByDay[$day] ?? 0.0) + $delta, 2);
+            $cents[$day] = ($cents[$day] ?? 0) + self::transferCents($tx) * ($tx->type === 'WITHDRAWAL' ? -1 : 1);
         }
-        ksort($flowByDay);
+        ksort($cents);
 
-        return $flowByDay;
+        return array_map(fn (int $c) => $c / 100, $cents);
+    }
+
+    /**
+     * One transfer in whole cents: its amount rounded ONCE, as the transfer
+     * list prints it (2026-12-05). Every dollar total of transfers adds these
+     * up, so the deposits, the withdrawals, the net flow and the Date Range
+     * card's transfers always equal the amounts on screen. Exchanges report
+     * more decimals than cents; rounding each total separately made
+     * $30,035.45 − $22,157.73 print as a $7,877.71 net beside a $7,877.72.
+     */
+    public static function transferCents(object $tx): int
+    {
+        return (int) round(round((float) $tx->amount, 2) * 100);
     }
 
     /**

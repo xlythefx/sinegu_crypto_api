@@ -62,6 +62,30 @@ class AnalyticsAuditFixesTest extends EngineTestCase
         return [$user, $account];
     }
 
+    public function test_every_transfer_total_adds_up_to_the_cent(): void
+    {
+        [$user, $account] = $this->customer();
+        // Exchanges report more decimals than cents. Rounding each total
+        // separately printed deposits − withdrawals one cent away from the net
+        // flow, and the net flow one cent away from the days added up.
+        $this->transfer($account, '2026-11-02 09:00:00', 'DEPOSIT', 100.004, 'USDT');
+        $this->transfer($account, '2026-11-02 10:00:00', 'DEPOSIT', 100.004, 'USDT');
+        $this->transfer($account, '2026-11-04 09:00:00', 'WITHDRAWAL', 50.006, 'USDT');
+        $this->close($account, '2026-11-06 10:00:00', 15);
+
+        $a = $this->getJson('/api/analytics', $this->headersFor($user))->assertOk()->json('analytics');
+
+        $this->assertEquals(['2026-11-02' => 200.0, '2026-11-04' => -50.01], $a['daily_flows']);
+        $this->assertEquals(200.0, $a['flows']['deposits']);
+        $this->assertEquals(50.01, $a['flows']['withdrawals']);
+        $this->assertEquals(149.99, $a['flows']['net_flow']);
+        $this->assertEquals(149.99, $a['baseline']);
+        $this->assertEquals(
+            $a['flows']['net_flow'],
+            round(array_sum($a['daily_flows']), 2),
+        );
+    }
+
     public function test_a_coin_transfer_is_not_counted_as_dollars(): void
     {
         [$user, $account] = $this->customer();

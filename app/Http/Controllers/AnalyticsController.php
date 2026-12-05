@@ -131,10 +131,16 @@ class AnalyticsController extends Controller
         // pages only: it is no longer a return's denominator (2026-12-01),
         // the risk ratios' seed (2026-12-05, ReturnCalculator::ratios) or
         // the cumulative chart's starting level (2026-12-05).
+        // Whole cents, each transfer rounded once (UserStatsService::transferCents),
+        // so deposits − withdrawals = the net flow = the days' transfers, to the cent.
         $dollarTx = $transactions->filter(fn ($t) => UserStatsService::isDollarTransfer($t));
-        $dollarIn = (float) $dollarTx->where('type', 'DEPOSIT')->sum('amount');
-        $dollarOut = (float) $dollarTx->where('type', 'WITHDRAWAL')->sum('amount');
-        $baseline = $dollarIn - $dollarOut;
+        $centsOf = fn (string $type) => (int) $dollarTx->where('type', $type)
+            ->sum(fn ($t) => UserStatsService::transferCents($t));
+        $inCents = $centsOf('DEPOSIT');
+        $outCents = $centsOf('WITHDRAWAL');
+        $dollarIn = $inCents / 100;
+        $dollarOut = $outCents / 100;
+        $baseline = ($inCents - $outCents) / 100;
 
         $currentCapital = (float) $accounts->sum('balance');
         $totalUnrealized = (float) $accounts->sum('unrealized_pnl');
@@ -294,9 +300,9 @@ class AnalyticsController extends Controller
             ->all();
 
         $flows = [
-            'deposits' => round($dollarIn, 2),
-            'withdrawals' => round($dollarOut, 2),
-            'net_flow' => round($dollarIn - $dollarOut, 2),
+            'deposits' => $dollarIn,
+            'withdrawals' => $dollarOut,
+            'net_flow' => ($inCents - $outCents) / 100,
             'count' => $flowRows->count(),
             'recent' => $recentFlows,
         ];
