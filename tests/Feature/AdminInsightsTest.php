@@ -459,6 +459,64 @@ class AdminInsightsTest extends EngineTestCase
         $this->assertSame('VWMA-Reversion', DB::table('open_strategies')->where('api_key', $subKey)->value('strategy'));
     }
 
+    public function test_the_submasters_quantlab_history_takes_its_own_label_and_leaves_the_masters_card(): void
+    {
+        $label = 'VWMA Reversion - QuantLab (Submaster)';
+        $admin = $this->makeUser(['type' => 'admin']);
+        $master = $this->makeUser(['type' => 'master']);
+        $masterAcc = $this->makeAccount($master);
+        $sub = $this->makeUser(['type' => 'submaster']);
+        $subLive = $this->makeAccount($sub);
+
+        $this->closeTrade('binance', $masterAcc, ['strategy' => 'VWMA-Reversion', 'closed_at' => '2026-12-03 13:15:10']);
+        // TradingView, before QuantLab took over: untouched.
+        $this->closeTrade('binance', $subLive, ['strategy' => 'SubMaster-v1', 'closed_at' => '2026-11-20 03:50:40']);
+        // Named by the 27 Nov migration.
+        $this->closeTrade('binance', $subLive, ['strategy' => 'VWMA-Reversion - QuantLab', 'closed_at' => '2026-11-21 09:30:01']);
+        // QuantLab kept sending the master's name: folded into the master's card.
+        $this->closeTrade('binance', $subLive, ['strategy' => 'VWMA-Reversion', 'closed_at' => '2026-12-03 13:15:01']);
+        $subKey = DB::table('binance_accounts')->where('id', $subLive)->value('api_key');
+        $masterKey = DB::table('binance_accounts')->where('id', $masterAcc)->value('api_key');
+        foreach ([$subKey, $masterKey] as $key) {
+            DB::table('open_strategies')->insert([
+                'exchange' => 'binance', 'api_key' => $key, 'symbol' => 'ATOMUSDT',
+                'position_side' => 'LONG', 'strategy' => 'VWMA-Reversion',
+            ]);
+        }
+        $signal = fn (string $feed, string $strategy, string $ts) => TradeLog::create([
+            'exchange' => 'binance', 'feed' => $feed, 'action' => 'BUY', 'ticker' => 'QNTUSDT',
+            'success' => true, 'strategy' => $strategy, 'category' => 'signal', 'target_count' => 1,
+            'filled' => 1, 'skipped' => 0, 'failed' => 0, 'ts' => $ts, 'details' => [],
+        ])->id;
+        $subSignal = $signal('submaster', 'VWMA-Reversion', '2026-12-03 00:00:05');
+        $oldSubSignal = $signal('submaster', 'SubMaster-v1', '2026-11-20 02:00:08');
+        $mainSignal = $signal('main', 'VWMA-Reversion', '2026-12-03 00:00:09');
+
+        $migration = require database_path('migrations/2026_12_07_000001_label_submaster_quantlab_trades.php');
+        $migration->up();
+
+        $labels = fn (string $key) => DB::table('binance_pastpositions')->where('api_key', $key)
+            ->orderBy('closed_at')->pluck('strategy')->all();
+        $this->assertSame(['SubMaster-v1', $label, $label], $labels($subKey));
+        $this->assertSame(['VWMA-Reversion'], $labels($masterKey));
+        $this->assertSame($label, DB::table('open_strategies')->where('api_key', $subKey)->value('strategy'));
+        $this->assertSame('VWMA-Reversion', DB::table('open_strategies')->where('api_key', $masterKey)->value('strategy'));
+        $this->assertSame($label, TradeLog::find($subSignal)->strategy);
+        $this->assertSame('SubMaster-v1', TradeLog::find($oldSubSignal)->strategy);
+        $this->assertSame('VWMA-Reversion', TradeLog::find($mainSignal)->strategy);
+
+        // The master's card holds the master's trades only; the sub-master's are their own.
+        $cards = collect($this->getJson('/api/admin/strategies', $this->headersFor($admin))->assertOk()->json('trades'))
+            ->groupBy('strategy')->map(fn ($t) => $t->pluck('owner_role')->unique()->values()->all())->all();
+        $this->assertSame(['master'], $cards['VWMA-Reversion']);
+        $this->assertSame(['submaster'], $cards[$label]);
+
+        $migration->down();
+        $this->assertSame(['SubMaster-v1', 'VWMA-Reversion - QuantLab', 'VWMA-Reversion - QuantLab'], $labels($subKey));
+        $this->assertSame('VWMA-Reversion - QuantLab', DB::table('open_strategies')->where('api_key', $subKey)->value('strategy'));
+        $this->assertSame('VWMA-Reversion', TradeLog::find($subSignal)->strategy);
+    }
+
     public function test_admin_can_read_any_users_analytics(): void
     {
         $admin = $this->makeUser(['type' => 'admin']);

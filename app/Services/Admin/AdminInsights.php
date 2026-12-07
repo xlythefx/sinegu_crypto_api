@@ -699,7 +699,9 @@ class AdminInsights
      *
      * `all` also carries the SUB-MASTER's real-money trades (2026-11-27,
      * "QuantLab shall be seen on this page") from SUBMASTER_STRATEGIES_SINCE.
-     * QuantLab names them "VWMA-Reversion - QuantLab", so they get their own
+     * They are named "VWMA Reversion - QuantLab (Submaster)" by the ENGINE
+     * (hooks.SUBMASTER_STRATEGY, 2026-12-07), whatever QuantLab's alert says —
+     * QuantLab sends the master's own "VWMA-Reversion" — so they get their own
      * card and never fold into the master's.
      *
      * @param  'master'|'customers'|'all'  $scope
