@@ -343,7 +343,7 @@ class AdminInsightsTest extends EngineTestCase
 
         $this->closeTrade('binance', $masterAcc, ['realized_pnl' => 30]);
         $this->closeTrade('binance', $masterDemo, ['realized_pnl' => 999]); // testnet: never counted
-        $this->closeTrade('mexc', $custMexc, ['symbol' => 'LTC_USDT', 'realized_pnl' => -5]);
+        $this->closeTrade('mexc', $custMexc, ['symbol' => 'LTC_USDT', 'realized_pnl' => -5, 'position_amt' => -3]);
 
         $h = $this->headersFor($admin);
         $masterTrades = $this->getJson('/api/admin/strategies?scope=master', $h)->assertOk()->json('trades');
@@ -363,6 +363,11 @@ class AdminInsightsTest extends EngineTestCase
         $this->assertSame(30.0, (float) $byRole['master']['realized_pnl']);
         $this->assertSame(UserCredential::find($master)->name, $byRole['master']['owner_name']);
         $this->assertSame(UserCredential::find($customer)->name, $byRole['user']['owner_name']);
+
+        // The closed quantity, unsigned — the calendar's day popup prints it
+        // (2026-12-07). A short stored negative still reads as a size.
+        $this->assertSame(10.0, (float) $byRole['master']['position_amt']);
+        $this->assertSame(3.0, (float) $byRole['user']['position_amt']);
 
         $compare = $this->getJson('/api/admin/insights/strategies', $h)->assertOk()->json('compare.ABCD-v1');
         $this->assertSame(1, $compare['master']['trades']);

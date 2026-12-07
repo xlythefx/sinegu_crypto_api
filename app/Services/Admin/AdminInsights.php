@@ -745,6 +745,9 @@ class AdminInsights
                 'owner_name' => $owners[$p->uni_id]->name ?? null,
                 'owner_role' => $owners[$p->uni_id]->type ?? null,
                 'increments' => (int) ($p->increments_closed ?? 1),
+                // The closed quantity in coins, unsigned (side says which way) —
+                // the day popup prints it like the trader's calendar (2026-12-07).
+                'position_amt' => $p->position_amt !== null ? abs((float) $p->position_amt) : null,
             ])
             ->values();
     }
@@ -929,7 +932,7 @@ class AdminInsights
                     ->where('is_sandbox', 0)
                     ->when($since, fn ($q) => $q->where('closed_at', '>=', $since))
                     ->get(['uni_id', 'symbol', 'strategy', 'realized_pnl', 'exchange_fee',
-                        'closed_at', 'increments_closed', 'position_side', 'side'])
+                        'closed_at', 'increments_closed', 'position_side', 'side', 'position_amt'])
                     ->each(fn ($p) => $p->exchange = $ex)
             );
         }
