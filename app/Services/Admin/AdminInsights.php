@@ -50,12 +50,13 @@ class AdminInsights
     public const TEST_FEED_SINCE = '2026-10-15 12:00:00';
 
     /**
-     * When QuantLab began sending the sub-master's signals (UTC; 20 Nov 2026,
-     * 11:48 Singapore time). The sub-master's few trades before it came from
-     * TradingView alerts under the main strategy's name, and would fold into
-     * that card.
+     * Where the sub-master's QuantLab era starts on the Strategies page (UTC,
+     * 20 Nov 2026): after its last TradingView close ("SubMaster-v1",
+     * 03:50:40) and before QuantLab's first signal (04:15). The TradingView
+     * trades before it are left off the page (owner, 2026-12-07: "remove this
+     * submaster v1 too"); they stay in the sub-master's own history.
      */
-    public const SUBMASTER_STRATEGIES_SINCE = '2026-11-20 03:48:00';
+    public const SUBMASTER_STRATEGIES_SINCE = '2026-11-20 04:00:00';
 
     public function __construct(
         private PaymentEnvironment $env,

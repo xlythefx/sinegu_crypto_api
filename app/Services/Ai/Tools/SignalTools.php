@@ -32,7 +32,7 @@ final class SignalTools implements Toolset
                     'coin' => Props::coin(),
                     'action' => ['type' => 'string', 'enum' => ['BUY', 'SELL', 'EXIT_LONG', 'EXIT_SHORT'], 'description' => 'BUY opens a long, SELL opens a short, EXIT_LONG / EXIT_SHORT close them.'],
                     'type' => ['type' => 'string', 'enum' => ['entry', 'exit'], 'description' => 'entry = BUY or SELL, exit = EXIT_LONG or EXIT_SHORT.'],
-                    'feed' => ['type' => 'string', 'enum' => ['main', 'test', 'all'], 'description' => 'main = TradingView, the real signals every customer follows; test = the testers-only feed (QuantLab). Default: main.'],
+                    'feed' => Props::feed('main = TradingView, the real signals the master and every customer follow; submaster = QuantLab\'s signals for the sub-master account alone (real money, its own strategy); test = the testers-only feed. all = every feed. Default: main.'),
                     'outcome' => ['type' => 'string', 'enum' => ['filled', 'skipped', 'failed', 'problem'], 'description' => 'Only signals where at least one account had this result. problem = anything that needs attention.'],
                     'account' => Props::owner(),
                     'only_problems' => ['type' => 'boolean', 'description' => 'Only signals that failed outright or where an account failed.'],
@@ -61,7 +61,7 @@ final class SignalTools implements Toolset
                     'to' => Props::to(),
                     'exchange' => Props::exchange(),
                     'coin' => Props::coin(),
-                    'feed' => ['type' => 'string', 'enum' => ['main', 'test', 'all'], 'description' => 'Default: main (TradingView).'],
+                    'feed' => Props::feed('main = TradingView (master + customers); submaster = QuantLab (the sub-master alone); test = testers only; all. Default: main.'),
                     'group_by' => ['type' => 'string', 'enum' => ['coin', 'day', 'exchange', 'action', 'none'], 'description' => 'Default: coin.'],
                 ]),
             ],
@@ -93,7 +93,7 @@ final class SignalTools implements Toolset
     private function search(Args $args): array
     {
         [$from, $to] = $args->range(30);
-        $feed = $args->enum('feed', ['main', 'test', 'all'], 'main');
+        $feed = $args->enum('feed', ['main', 'test', 'submaster', 'all'], 'main');
         $limit = $args->int('limit', 25, 1, 100);
         $includeAccounts = $args->bool('include_accounts');
         $coin = $args->str('coin');
@@ -200,7 +200,7 @@ final class SignalTools implements Toolset
     private function counts(Args $args): array
     {
         [$from, $to] = $args->range(30);
-        $feed = $args->enum('feed', ['main', 'test', 'all'], 'main');
+        $feed = $args->enum('feed', ['main', 'test', 'submaster', 'all'], 'main');
         $groupBy = $args->enum('group_by', ['coin', 'day', 'exchange', 'action', 'none'], 'coin');
         $exchange = $args->enum('exchange', ['binance', 'bybit', 'mexc']);
         $coin = $args->str('coin');

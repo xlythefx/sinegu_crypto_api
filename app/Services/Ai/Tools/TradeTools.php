@@ -56,7 +56,8 @@ final class TradeTools implements Toolset
             'asset_performance' => [
                 'title' => 'Which assets are up',
                 'description' => 'P&L per coin over a period — answers "what assets are up / down". Each coin shows the '
-                    .'MASTER account\'s result (the strategy itself), the CUSTOMERS\' combined result and everyone together: '
+                    .'MASTER account\'s result (the strategy itself), the SUB-MASTER\'s (the second house account, on its own '
+                    .'QuantLab signals), the CUSTOMERS\' combined result and everyone together: '
                     .'trades, wins, losses, win rate, P&L after fees, fees. Also says whether the coin is switched on for '
                     .'trading right now on each exchange (and if the kill switch turned it off). Sorted best first.',
                 'schema' => Props::object([
@@ -134,7 +135,7 @@ final class TradeTools implements Toolset
             'exchange' => $args->enum('exchange', ['binance', 'bybit', 'mexc']),
             'coin' => $args->str('coin'),
             'owner' => $args->str('owner'),
-            'who' => $args->enum('who', ['all', 'master', 'customers', 'staff'], 'all'),
+            'who' => $args->enum('who', Props::WHO, 'all'),
             'closed_by' => $args->enum('closed_by', ['bot', 'outside', 'any'], 'any'),
             'include_demo' => $args->bool('include_demo'),
         ]);
@@ -189,6 +190,7 @@ final class TradeTools implements Toolset
                 'coin' => $coin,
                 'everyone' => $this->totals($trades),
                 'master' => $this->totals(array_filter($trades, fn ($t) => $t['owner_type'] === 'master')),
+                'submaster' => $this->totals(array_filter($trades, fn ($t) => $t['owner_type'] === 'submaster')),
                 'customers' => $this->totals(array_filter($trades, fn ($t) => $t['owner_type'] === 'customer')),
                 'trading_now' => $status[$coin] ?? [],
             ];
@@ -238,8 +240,9 @@ final class TradeTools implements Toolset
             }
             match ($f['who'] ?? 'all') {
                 'master' => $q->where('u.type', 'master'),
+                'submaster' => $q->where('u.type', 'submaster'),
                 'customers' => $q->where('u.type', 'user'),
-                'staff' => $q->whereNotIn('u.type', ['user', 'master']),
+                'staff' => $q->whereNotIn('u.type', Props::NOT_STAFF),
                 default => null,
             };
             match ($f['closed_by'] ?? 'any') {
@@ -380,6 +383,8 @@ final class TradeTools implements Toolset
         return match ($type) {
             'user' => 'customer',
             'master' => 'master',
+            // The second house account, on its own QuantLab signals: neither staff nor a customer.
+            'submaster' => 'submaster',
             null => 'unknown',
             default => 'staff:'.$type,
         };

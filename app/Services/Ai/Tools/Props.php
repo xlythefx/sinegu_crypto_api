@@ -44,13 +44,29 @@ final class Props
         return ['type' => 'string', 'description' => 'Part of a person\'s name or account name, e.g. "Juan". Default: everyone.'];
     }
 
+    /** The `who` filter's values, read by every tool that takes it. */
+    public const WHO = ['all', 'master', 'submaster', 'customers', 'staff'];
+
+    /**
+     * Roles that are neither a customer nor a house account: what who=staff
+     * means. The sub-master is a house account, not staff.
+     */
+    public const NOT_STAFF = ['user', 'master', 'submaster'];
+
     public static function who(string $default): array
     {
         return [
             'type' => 'string',
-            'enum' => ['all', 'master', 'customers', 'staff'],
-            'description' => "Whose accounts: master = the house account the strategy runs on; customers = paying users; staff = admins, developers, testers. Default: {$default}.",
+            'enum' => self::WHO,
+            'description' => 'Whose accounts: master = the house account the main strategy runs on; submaster = the second '
+                ."house account, trading its own QuantLab signals; customers = paying users; staff = admins, developers, testers. Default: {$default}.",
         ];
+    }
+
+    /** The signal-feed filter. */
+    public static function feed(string $description): array
+    {
+        return ['type' => 'string', 'enum' => ['main', 'test', 'submaster', 'all'], 'description' => $description];
     }
 
     public static function limit(int $default, int $max): array

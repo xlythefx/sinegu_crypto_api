@@ -314,6 +314,44 @@ class AiAccessTest extends EngineTestCase
         $this->assertSame('Juan Futures', $listed['trades'][0]['account']);
     }
 
+    /** The sub-master is a house account on its own signals: its own who, feed and column, never staff. */
+    public function test_the_sub_master_is_told_apart_from_the_master_and_staff(): void
+    {
+        $this->seedPlatform();
+        $label = 'VWMA Reversion - QuantLab (Submaster)';
+        $sub = $this->makeUser(['type' => 'submaster', 'name' => 'House Sub']);
+        $subKey = DB::table('binance_accounts')->find($this->makeAccount($sub, ['name' => 'sub main']))->api_key;
+        DB::table('binance_pastpositions')->insert([
+            'api_key' => $subKey, 'uni_id' => $sub, 'symbol' => 'LTCUSDT', 'position_side' => 'LONG', 'position_amt' => 1,
+            'increments_closed' => 1, 'entry_price' => 90, 'exit_price' => 95, 'realized_pnl' => 5.0, 'exchange_fee' => 0.1,
+            'fee_source' => 'actual', 'side' => 'SELL', 'order_id' => 2, 'closed_at' => now()->subDay()->toDateTimeString(),
+            'close_source' => 'bot', 'is_sandbox' => 0, 'strategy' => $label, 'created_at' => now(),
+        ]);
+        TradeLog::create([
+            'exchange' => 'binance', 'feed' => 'submaster', 'action' => 'BUY', 'ticker' => 'QNTUSDT', 'success' => true,
+            'price' => 70, 'strategy' => $label, 'category' => 'signal', 'target_count' => 1, 'filled' => 1, 'skipped' => 0,
+            'failed' => 0, 'ts' => now()->subDay()->toDateTimeString(), 'details' => [],
+        ]);
+
+        $mine = $this->tool('closed_trades', ['who' => 'submaster']);
+        $this->assertSame(1, $mine['total_rows']);
+        $this->assertSame('submaster', $mine['trades'][0]['owner_type']);
+        $this->assertSame($label, $mine['trades'][0]['strategy']);
+        $this->assertSame(0, $this->tool('closed_trades', ['who' => 'staff'])['totals']['trades'], 'the sub-master is not staff');
+        $this->assertSame(2, $this->tool('closed_trades', ['who' => 'master'])['totals']['trades']);
+
+        $ltc = collect($this->tool('asset_performance')['coins'])->firstWhere('coin', 'LTC');
+        $this->assertSame(5.0, $ltc['submaster']['pnl_after_fees']);
+        $this->assertSame(12.5, $ltc['master']['pnl_after_fees']);
+
+        $this->assertSame(1, $this->tool('signal_counts', ['feed' => 'submaster'])['totals']['signals']);
+        $this->assertNotContains('QNT', array_column($this->tool('signal_counts')['groups'], 'coin'), 'main is the default');
+        $this->assertSame('submaster', $this->tool('search_signals', ['feed' => 'submaster'])['signals'][0]['feed']);
+
+        $this->assertSame(['submaster'], array_column($this->tool('users', ['who' => 'submaster'])['users'], 'role'));
+        $this->assertStringContainsString($label, json_encode($this->tool('guide')));
+    }
+
     public function test_invoices_name_who_is_overdue(): void
     {
         $this->seedPlatform();

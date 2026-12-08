@@ -35,8 +35,8 @@ return new class extends Migration
 
     private const OLD_NAMES = ['VWMA-Reversion', 'VWMA-Reversion - QuantLab'];
 
-    /** AdminInsights::SUBMASTER_STRATEGIES_SINCE */
-    private const SINCE = '2026-11-20 03:48:00';
+    /** = AdminInsights::SUBMASTER_STRATEGIES_SINCE (between the last TradingView close and QuantLab's first signal) */
+    private const SINCE = '2026-11-20 04:00:00';
 
     private const VENUES = ['binance', 'mexc', 'bybit'];
 

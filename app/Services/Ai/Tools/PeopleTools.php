@@ -87,7 +87,7 @@ final class PeopleTools implements KeyScopedToolset
     {
         $exchange = $args->enum('exchange', ['binance', 'bybit', 'mexc']);
         $owner = $args->str('owner');
-        $who = $args->enum('who', ['all', 'master', 'customers', 'staff'], 'all');
+        $who = $args->enum('who', Props::WHO, 'all');
         $status = $args->enum('status', ['connected', 'disconnected', 'all'], 'connected');
         $includeDemo = $args->bool('include_demo', true);
         $since30 = Carbon::now('UTC')->subDays(30)->toDateTimeString();
@@ -109,8 +109,9 @@ final class PeopleTools implements KeyScopedToolset
             }
             match ($who) {
                 'master' => $q->where('u.type', 'master'),
+                'submaster' => $q->where('u.type', 'submaster'),
                 'customers' => $q->where('u.type', 'user'),
-                'staff' => $q->whereNotIn('u.type', ['user', 'master']),
+                'staff' => $q->whereNotIn('u.type', Props::NOT_STAFF),
                 default => null,
             };
             if ($owner !== null) {
@@ -195,7 +196,7 @@ final class PeopleTools implements KeyScopedToolset
     private function users(Args $args): array
     {
         $status = $args->enum('status', ['pending', 'active', 'suspended', 'all'], 'all');
-        $who = $args->enum('who', ['all', 'master', 'customers', 'staff'], 'all');
+        $who = $args->enum('who', Props::WHO, 'all');
         $search = $args->str('search');
         $from = $args->date('joined_from');
         $to = $args->date('joined_to');
@@ -207,8 +208,9 @@ final class PeopleTools implements KeyScopedToolset
         }
         match ($who) {
             'master' => $q->where('type', 'master'),
+            'submaster' => $q->where('type', 'submaster'),
             'customers' => $q->where('type', 'user'),
-            'staff' => $q->whereNotIn('type', ['user', 'master']),
+            'staff' => $q->whereNotIn('type', Props::NOT_STAFF),
             default => null,
         };
         $telegram = $this->seesTelegram();

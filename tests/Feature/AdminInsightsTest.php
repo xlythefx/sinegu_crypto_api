@@ -469,7 +469,7 @@ class AdminInsightsTest extends EngineTestCase
         $subLive = $this->makeAccount($sub);
 
         $this->closeTrade('binance', $masterAcc, ['strategy' => 'VWMA-Reversion', 'closed_at' => '2026-12-03 13:15:10']);
-        // TradingView, before QuantLab took over: untouched.
+        // TradingView, before QuantLab took over: untouched, and not on the Strategies page.
         $this->closeTrade('binance', $subLive, ['strategy' => 'SubMaster-v1', 'closed_at' => '2026-11-20 03:50:40']);
         // Named by the 27 Nov migration.
         $this->closeTrade('binance', $subLive, ['strategy' => 'VWMA-Reversion - QuantLab', 'closed_at' => '2026-11-21 09:30:01']);
@@ -510,6 +510,8 @@ class AdminInsightsTest extends EngineTestCase
             ->groupBy('strategy')->map(fn ($t) => $t->pluck('owner_role')->unique()->values()->all())->all();
         $this->assertSame(['master'], $cards['VWMA-Reversion']);
         $this->assertSame(['submaster'], $cards[$label]);
+        // Its TradingView trades before QuantLab are left off the page (still in the DB above).
+        $this->assertArrayNotHasKey('SubMaster-v1', $cards);
 
         $migration->down();
         $this->assertSame(['SubMaster-v1', 'VWMA-Reversion - QuantLab', 'VWMA-Reversion - QuantLab'], $labels($subKey));
