@@ -25,6 +25,7 @@ use App\Http\Controllers\AdminManualTradeController;
 use App\Http\Controllers\AdminOpenPositionsController;
 use App\Http\Controllers\EngineInvoiceController;
 use App\Http\Controllers\AdminReferralController;
+use App\Http\Controllers\AdminServicesController;
 use App\Http\Controllers\AdminSignupInfoController;
 use App\Http\Controllers\AdminTodoController;
 use App\Http\Controllers\AdminTradeLogController;
@@ -539,6 +540,10 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // Admin → Webhooks: every engine webhook (venue × signal feed), who it
         // reaches and whether the engine has it on. Secrets as presence only.
         Route::get('/webhooks', [AdminWebhookController::class, 'index']);
+
+        // Admin → Services: every service on the box (Pixel Alpha / Pixel Pay /
+        // shared server), read-only — ServiceBoard + HostProbe.
+        Route::get('/services', [AdminServicesController::class, 'index']);
 
         // Bot Engine ops page: systemd state + health, journal tail, restart.
         Route::get('/engine/status', [AdminEngineController::class, 'status']);

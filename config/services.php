@@ -86,7 +86,8 @@ return [
         // (EngineCache::adminSecret) — the same fallback the engine applies
         // while its key is unset, so either side can roll out first.
         'admin_secret' => env('ENGINE_ADMIN_SECRET'),
-        // systemd unit name for the local engine service (AdminEngineController).
+        // systemd unit name for the local engine service (AdminEngineController,
+        // Admin → Services).
         'service' => env('ENGINE_SERVICE', 'sinegualerts-engine'),
         // null = auto-detect (Linux only); tests override to fake availability.
         'systemd' => env('ENGINE_SYSTEMD'),
@@ -263,6 +264,12 @@ return [
     // Off unless token AND chat id are set; the webhook (button taps) also
     // needs `webhook_secret`, which Telegram echoes in a header on every call.
     // Box-local like ENGINE_SECRET: never mirrored, so a local box never DMs.
+    // Admin → Services (ServiceBoard / HostProbe): read the box's systemd, /proc
+    // and logs? null = auto (Linux only); tests force it on with a fake probe.
+    'board' => [
+        'host' => env('SERVICE_BOARD_HOST'),
+    ],
+
     'dev_bot' => [
         'token' => env('DEV_BOT_TOKEN'),
         'chat_id' => env('DEV_BOT_CHAT_ID'),
