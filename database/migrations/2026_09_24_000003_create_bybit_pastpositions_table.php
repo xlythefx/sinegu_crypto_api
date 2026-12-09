@@ -19,11 +19,13 @@ use Illuminate\Support\Facades\Schema;
  * numeric end to end — EngineSyncController validates `rows.*.order_id` as
  * `integer`, FeeAttribution and FeeRebase cast `(int)`, and FeeRebase selects
  * `where('order_id', '>', 0)` because 0 is the webhook's marker for "the venue
- * returned no id". Bybit V5 orderIds are numeric strings (19-digit snowflakes,
- * inside signed-bigint range), so they fit. The adapter must convert once and
- * REFUSE a non-numeric id loudly rather than truncate it: order_id is what
- * joins a close to its fee receipts, and a silently mangled one attributes a
- * fee to the wrong trade.
+ * returned no id". This assumed Bybit V5 orderIds were numeric strings; its
+ * LINEAR orders carry a UUID instead (found 2026-12-09, after every close had
+ * been dropped as "no id"). The engine now converts every Bybit id once, in
+ * `bybit_api.order_number()`: a numeric id as it is, anything else as the first
+ * 60 bits of its SHA-256, so the close row and its fee receipts still join on
+ * one bigint. order_id is what joins a close to its fee receipts, and a
+ * silently mangled one attributes a fee to the wrong trade.
  */
 return new class extends Migration
 {
