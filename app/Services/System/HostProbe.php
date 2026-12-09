@@ -65,8 +65,7 @@ class HostProbe
             }
             $out = [];
             foreach ($units as $unit) {
-                $id = str_contains($unit, '.') ? $unit : "{$unit}.service";
-                $p = $byId[$id] ?? null;
+                $p = $byId[self::unitId($unit)] ?? null;
                 $out[$unit] = [
                     'load' => $p['LoadState'] ?? 'not-found',
                     'active' => $p['ActiveState'] ?? 'unknown',
@@ -82,6 +81,17 @@ class HostProbe
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * The Id systemctl reports for a name we ask about: a bare name is a
+     * service. Judged by the TYPE suffix, never by "has a dot": php8.3-fpm
+     * has one and is still php8.3-fpm.service (it read "not installed" on
+     * the live box on 9 Dec 2026 until this).
+     */
+    public static function unitId(string $unit): string
+    {
+        return preg_match('/\.(service|timer|socket|target|path|mount|slice|scope)$/', $unit) ? $unit : "{$unit}.service";
     }
 
     /** @return array{0: float, 1: float, 2: float}|null 1, 5 and 15 minute load averages */

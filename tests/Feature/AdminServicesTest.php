@@ -129,6 +129,14 @@ class AdminServicesTest extends EngineTestCase
         $this->assertStringContainsString('random time between 06:00 and 07:00 UTC', end($items['server:updates']['lines']));
     }
 
+    public function test_a_unit_name_with_a_dot_is_still_a_service(): void
+    {
+        $this->assertSame('php8.3-fpm.service', HostProbe::unitId('php8.3-fpm'));
+        $this->assertSame('nginx.service', HostProbe::unitId('nginx'));
+        $this->assertSame('certbot.timer', HostProbe::unitId('certbot.timer'));
+        $this->assertSame('pixel-telegram-watch.service', HostProbe::unitId('pixel-telegram-watch.service'));
+    }
+
     public function test_systemd_time_spans_read_as_seconds(): void
     {
         $this->assertSame(0, HostProbe::span('0'));
