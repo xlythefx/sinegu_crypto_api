@@ -115,6 +115,32 @@ class AdminServicesTest extends EngineTestCase
         $this->assertStringContainsString('RESTART is needed to finish installing Linux kernel, C library, D-Bus', $updates['lines'][0]);
     }
 
+    public function test_a_fixed_update_time_is_fine_and_a_random_one_is_flagged(): void
+    {
+        $items = $this->items($this->getJson('/api/admin/services?fresh=1', $this->as('admin'))->assertOk()->json());
+        $this->assertSame('ok', $items['server:updates']['state']);
+        $this->assertStringContainsString('every day at 06:05 UTC, a quiet minute between signals', end($items['server:updates']['lines']));
+        $this->assertStringContainsString('Next: 10 Dec 06:05 UTC', end($items['server:updates']['lines']));
+
+        // Ubuntu's default: 06:00 plus up to an hour.
+        $this->probe->timer = ['calendar' => '*-*-* 6:00', 'random_delay_seconds' => 3600, 'next' => null];
+        $items = $this->items($this->getJson('/api/admin/services?fresh=1', $this->as('admin'))->assertOk()->json());
+        $this->assertSame('warning', $items['server:updates']['state']);
+        $this->assertStringContainsString('random time between 06:00 and 07:00 UTC', end($items['server:updates']['lines']));
+    }
+
+    public function test_systemd_time_spans_read_as_seconds(): void
+    {
+        $this->assertSame(0, HostProbe::span('0'));
+        $this->assertSame(3600, HostProbe::span('1h'));
+        $this->assertSame(5400, HostProbe::span('1h 30min'));
+        $this->assertSame(45, HostProbe::span('45s'));
+        $this->assertSame(1, HostProbe::span('1s'));
+        $this->assertSame(43200, HostProbe::span('12h'));
+        $this->assertNull(HostProbe::span(''));
+        $this->assertNull(HostProbe::span('soon'));
+    }
+
     public function test_certificates_turn_amber_then_red_as_they_near_expiry(): void
     {
         $this->probe->certs = ['pixel-alpha.com' => now()->addDays(12)->timestamp, 'pay.pixel-alpha.com' => now()->addDays(3)->timestamp];
@@ -208,6 +234,8 @@ class FakeHostProbe extends HostProbe
 
     public ?array $reboot = ['required' => false, 'since' => null, 'packages' => []];
 
+    public ?array $timer = ['calendar' => '*-*-* 06:05:00 UTC', 'random_delay_seconds' => 0, 'next' => '2026-12-10T06:05:00+00:00'];
+
     public array $certs;
 
     public array $modified = [];
@@ -275,6 +303,11 @@ class FakeHostProbe extends HostProbe
     public function lastAutomaticUpdate(): ?array
     {
         return $this->onServer ? $this->update : null;
+    }
+
+    public function updateTimer(): ?array
+    {
+        return $this->onServer ? $this->timer : null;
     }
 
     public function certificateExpiry(string $domain): ?int

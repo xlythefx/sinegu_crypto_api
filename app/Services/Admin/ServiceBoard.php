@@ -328,9 +328,40 @@ class ServiceBoard
                 .($reboot['since'] ? ' (waiting since '.self::clock($reboot['since']).')' : '')
                 .'. Until then the old versions keep running. A restart stops trading for a minute or two, so pick a quiet minute between signals.';
         }
-        $lines[] = 'Updates install themselves every morning (around 06:00–07:00 UTC) and restart the services that use them for a few seconds.';
+        [$scheduleState, $scheduleLine] = self::updateSchedule($this->host->updateTimer());
+        if ($scheduleState === 'warning') {
+            $state = 'warning';
+        }
+        $lines[] = $scheduleLine;
 
         return $this->item('updates', 'Automatic security updates', $state, $detail, lines: $lines);
+    }
+
+    /**
+     * When the updates install, in words. Signals arrive on the quarter hour,
+     * so a fixed quiet minute is fine and a random time is a warning: on
+     * 9 Dec 2026 the random time was 06:15 and MySQL refused connections for
+     * about 2 s in a signal minute.
+     *
+     * @param  array{calendar: ?string, random_delay_seconds: ?int, next: ?string}|null  $timer
+     * @return array{0: string, 1: string} [state, line]
+     */
+    public static function updateSchedule(?array $timer): array
+    {
+        $restart = 'and restart the services that use them for a few seconds.';
+        if ($timer === null || ! preg_match('/(\d{1,2}):(\d{2})/', (string) ($timer['calendar'] ?? ''), $m)) {
+            return ['ok', "Updates install themselves every day {$restart}"];
+        }
+        $start = Carbon::createFromTime((int) $m[1], (int) $m[2], 0, 'UTC');
+        $delay = (int) ($timer['random_delay_seconds'] ?? 0);
+        if ($delay > 0) {
+            return ['warning', 'Updates install at a random time between '.$start->format('H:i').' and '
+                .$start->copy()->addSeconds($delay)->format('H:i').' UTC '.$restart
+                .' That can land on a signal minute: the time should be fixed to a quiet minute.'];
+        }
+
+        return ['ok', 'Updates install themselves every day at '.$start->format('H:i').' UTC, a quiet minute between signals, '
+            .$restart.($timer['next'] ? ' Next: '.self::clock($timer['next']).'.' : '')];
     }
 
     // ---- Shared bits ----------------------------------------------------------

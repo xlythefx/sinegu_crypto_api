@@ -202,6 +202,65 @@ class HostProbe
         return ['at' => $first->toIso8601String(), 'packages' => array_values(array_unique($packages))];
     }
 
+    /**
+     * When the automatic updates INSTALL (apt-daily-upgrade.timer): the
+     * calendar it fires on, its random delay and the next run. The deploy
+     * script's `pin-updates` fixes it to a quiet minute with no random delay;
+     * Ubuntu's default (06:00 + up to an hour) can land a restart on a signal.
+     *
+     * @return array{calendar: ?string, random_delay_seconds: ?int, next: ?string}|null
+     */
+    public function updateTimer(): ?array
+    {
+        if (! $this->available()) {
+            return null;
+        }
+        try {
+            $r = Process::timeout(8)->run(['systemctl', 'show', 'apt-daily-upgrade.timer',
+                '-p', 'TimersCalendar,RandomizedDelayUSec,NextElapseUSecRealtime']);
+            if (! $r->successful()) {
+                return null;
+            }
+            $p = [];
+            foreach (preg_split('/\r?\n/', trim($r->output())) as $line) {
+                if (str_contains($line, '=')) {
+                    [$k, $v] = explode('=', $line, 2);
+                    $p[$k] = trim($v);
+                }
+            }
+
+            return [
+                'calendar' => preg_match('/OnCalendar=([^;}]+)/', $p['TimersCalendar'] ?? '', $m) ? trim($m[1]) : null,
+                'random_delay_seconds' => self::span($p['RandomizedDelayUSec'] ?? ''),
+                'next' => self::systemdTime($p['NextElapseUSecRealtime'] ?? ''),
+            ];
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /** A time span as systemctl prints it ("0", "1h", "1h 30min", "45s") in whole seconds. */
+    public static function span(string $raw): ?int
+    {
+        $raw = trim($raw);
+        if ($raw === '') {
+            return null;
+        }
+        if (ctype_digit($raw)) {
+            return intdiv((int) $raw, 1_000_000); // a bare number is microseconds ("0" included)
+        }
+        $unit = ['d' => 86400, 'h' => 3600, 'min' => 60, 's' => 1, 'ms' => 0.001, 'us' => 0.000001];
+        if (! preg_match_all('/(\d+(?:\.\d+)?)\s*(d|h|min|ms|us|s)(?![a-z])/', $raw, $parts, PREG_SET_ORDER)) {
+            return null;
+        }
+        $seconds = 0.0;
+        foreach ($parts as [, $n, $u]) {
+            $seconds += (float) $n * $unit[$u];
+        }
+
+        return (int) round($seconds);
+    }
+
     /** When the certificate nginx serves for this domain expires (unix time). */
     public function certificateExpiry(string $domain): ?int
     {
