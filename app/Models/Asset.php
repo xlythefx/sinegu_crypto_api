@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Engine\WebhookPaths;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -26,6 +27,8 @@ class Asset extends Model
         'streak_sizing_enabled',
         'kill_switch_losses',
         'enabled',
+        // Signal feeds that may open trades on the coin; NULL = every feed (feedsFor()).
+        'feeds',
     ];
 
     protected function casts(): array
@@ -42,7 +45,40 @@ class Asset extends Model
             // A size change waiting for the open position to close (PendingSizing).
             'pending_sizing' => 'array',
             'pending_since' => 'datetime',
+            'feeds' => 'array',
         ];
+    }
+
+    /**
+     * "Who trades it" (2026-12-10): the signal feeds that may OPEN trades on
+     * this coin, in WebhookPaths::FEEDS order, or null = every feed. Exits
+     * never ask — an open position always closes.
+     *
+     * The one normaliser for anything stored or compared: unknown names
+     * dropped, duplicates folded, and a list naming every feed is null, so
+     * "everyone" has one spelling.
+     *
+     * @return list<string>|null
+     */
+    public static function normalizeFeeds(?array $feeds): ?array
+    {
+        if ($feeds === null) {
+            return null;
+        }
+        $kept = array_values(array_filter(
+            WebhookPaths::FEEDS,
+            fn (string $feed) => in_array($feed, array_map(fn ($f) => strtolower(trim((string) $f)), $feeds), true),
+        ));
+
+        return count($kept) === count(WebhookPaths::FEEDS) ? null : $kept;
+    }
+
+    /** May an account on `$feed` open a trade on this coin? */
+    public function tradesFor(string $feed): bool
+    {
+        $feeds = self::normalizeFeeds($this->feeds);
+
+        return $feeds === null || in_array($feed, $feeds, true);
     }
 
     /**

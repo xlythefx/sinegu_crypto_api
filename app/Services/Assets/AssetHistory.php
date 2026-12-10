@@ -23,7 +23,7 @@ final class AssetHistory
     /** What the history tracks — every column that changes how, or whether, a coin trades. */
     public const FIELDS = [
         'ticker', 'type', 'broker', 'side', 'base_size', 'max_increments', 'leverage', 'enabled',
-        'kill_switch_losses', 'streak_sizing_enabled', 'streak_sizes', 'asset_image',
+        'kill_switch_losses', 'streak_sizing_enabled', 'streak_sizes', 'asset_image', 'feeds',
     ];
 
     /** The actor for a change made by the system rather than a person. */
@@ -52,6 +52,8 @@ final class AssetHistory
             'streak_sizing_enabled' => (bool) $asset->streak_sizing_enabled,
             'streak_sizes' => StreakSizing::ladder($asset),
             'asset_image' => $asset->getRawOriginal('asset_image'),
+            // null = every feed (Asset::normalizeFeeds).
+            'feeds' => Asset::normalizeFeeds($asset->feeds),
         ];
     }
 

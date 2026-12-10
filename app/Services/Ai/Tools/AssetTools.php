@@ -69,6 +69,9 @@ final class AssetTools implements Toolset
                 'exchange' => strtolower((string) ($a['broker'] ?? '')),
                 'switched_on' => (bool) ($a['enabled'] ?? false),
                 'sides' => $a['side'] ?? null,
+                // Which signal feeds may OPEN trades on it: "all", or e.g.
+                // ["submaster"] = the sub-master only (main = master + customers).
+                'trades_for_feeds' => $a['feeds'] ?? 'all',
                 'base_entry_size' => $a['base_size'] ?? null,
                 // The column is named max_increments but holds a SIZE; the count is derived.
                 'max_position_size' => $a['max_increments'] ?? null,

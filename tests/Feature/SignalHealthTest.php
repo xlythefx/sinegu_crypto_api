@@ -91,6 +91,8 @@ class SignalHealthTest extends EngineTestCase
             ['asset_not_configured', 'rejected', 'problem'],
             ['asset_disabled', 'asset_off', 'normal'],
             ['strategy_paused', 'strategy_off', 'normal'],
+            // On for other feeds only (2026-12-10): a switch doing its job.
+            ['asset_feed_off', 'asset_other_feeds', 'normal'],
             ['asset_not_added', 'asset_missing', 'problem'],
             ['assets_unavailable', 'assets_unavailable', 'problem'],
             ['side_LONG_blocks_SELL', 'rejected', 'problem'],

@@ -224,6 +224,10 @@ class EngineController extends Controller
                 // The coin's own leverage, which beats the alert's; null = the alert's.
                 'leverage' => $a->leverage === null ? null : (int) $a->leverage,
                 'enabled' => (bool) $a->enabled,
+                // "Who trades it" (2026-12-10): the feeds that may OPEN trades;
+                // null = every feed. Exits never read it. An engine older than
+                // the key ignores it and trades the coin for every feed.
+                'feeds' => Asset::normalizeFeeds($a->feeds),
                 // Streak sizing (StreakSizing): [{kind, streak, size}]. A list,
                 // not a map: PHP encodes an empty map as [] and the engine
                 // would have to guess which shape it got.

@@ -10,6 +10,7 @@ use App\Services\Assets\BinanceSizingCheck;
 use App\Services\Assets\KillSwitch;
 use App\Services\Assets\PendingSizing;
 use App\Services\Assets\StreakSizing;
+use App\Services\Engine\WebhookPaths;
 use App\Services\EngineCache;
 use App\Services\Exchanges\ExchangeSchema;
 use Illuminate\Http\JsonResponse;
@@ -176,13 +177,17 @@ class AssetController extends Controller
      *
      * Only enabled assets, and deliberately WITHOUT the sizing columns
      * (base_size / max_increments): traders see what the bot trades, never how
-     * large it trades it.
+     * large it trades it. A coin set to other feeds only (2026-12-10: DEXE for
+     * the sub-master) is left out: the bot does not trade it for this caller.
      */
-    public function catalog(): JsonResponse
+    public function catalog(Request $request): JsonResponse
     {
+        $feed = WebhookPaths::feedForRole($request->user()?->type);
         $assets = Asset::where('enabled', true)
             ->orderBy('ticker')
-            ->get(['asset_id', 'ticker', 'type', 'broker', 'side', 'asset_image'])
+            ->get(['asset_id', 'ticker', 'type', 'broker', 'side', 'asset_image', 'feeds'])
+            ->filter(fn (Asset $a) => $a->tradesFor($feed))
+            ->values()
             ->map(fn (Asset $a) => [
                 'asset_id' => $a->asset_id,
                 'ticker' => $a->ticker,
@@ -521,6 +526,37 @@ class AssetController extends Controller
     }
 
     /**
+     * The feed names a request sent for `feeds`, lower-cased: a CSV string or a
+     * list. [] = none named (every feed); null = neither shape.
+     *
+     * @return list<string>|null
+     */
+    private static function feedNames(mixed $value): ?array
+    {
+        if ($value === null) {
+            return [];
+        }
+        if (is_string($value)) {
+            $value = explode(',', $value);
+        }
+        if (! is_array($value)) {
+            return null;
+        }
+        $names = [];
+        foreach ($value as $name) {
+            if (! is_scalar($name)) {
+                return null;
+            }
+            $name = strtolower(trim((string) $name));
+            if ($name !== '') {
+                $names[] = $name;
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /**
      * @param  int|null  $ignoreId  the asset being updated; null = a new asset,
      *                              whose sizing is required
      */
@@ -549,8 +585,35 @@ class AssetController extends Controller
             // not set (the alert's applies). Applies at once — it is not sizing, and
             // the engine sets it before each entry anyway.
             'leverage' => ['sometimes', 'nullable', 'integer', 'between:1,125'],
+            // "Who trades it" (2026-12-10): absent = unchanged (the card's on/off
+            // switch sends none), '' / null = every feed, else the feeds that may
+            // open trades — "submaster" or "main,submaster" (multipart sends a
+            // string; a JSON caller may send a list). Applies at once.
+            'feeds' => ['sometimes', 'nullable', function (string $attribute, mixed $value, \Closure $fail) {
+                $names = self::feedNames($value);
+                if ($names === null) {
+                    $fail('Who trades it must be a list of feeds.');
+
+                    return;
+                }
+                foreach ($names as $name) {
+                    if (! WebhookPaths::isFeed($name)) {
+                        $fail("Unknown feed \"{$name}\": use ".implode(', ', WebhookPaths::FEEDS).'.');
+
+                        return;
+                    }
+                }
+                if ($names === [] && is_array($value)) {
+                    $fail('Pick at least one feed. To stop every feed, switch the coin off.');
+                }
+            }],
             'asset_image' => ['nullable', 'image', 'mimes:jpeg,jpg,png,gif,webp,svg', 'max:2048'],
         ]);
+
+        if (array_key_exists('feeds', $validated)) {
+            $names = self::feedNames($validated['feeds']);
+            $validated['feeds'] = $names === null || $names === [] ? null : Asset::normalizeFeeds($names);
+        }
 
         $validated['ticker'] = strtoupper(trim($validated['ticker']));
         foreach (['base_size', 'max_increments'] as $key) {

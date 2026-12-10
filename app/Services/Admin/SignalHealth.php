@@ -57,6 +57,10 @@ final class SignalHealth
         // The strategy is switched off on Admin → Strategies (2026-11-27):
         // its entries are refused on purpose, exits still run.
         'strategy_off' => ['Strategy paused', self::NORMAL, 'Open Strategies', '/admin/strategies'],
+        // The coin is on, but only for other signal feeds (2026-12-10: DEXE
+        // and SANTOS for the sub-master only). Refused on purpose, like a
+        // coin turned off; exits still run.
+        'asset_other_feeds' => ['Coin is for other accounts only', self::NORMAL, 'Open Trading Assets', '/admin/assets'],
         'asset_missing' => ['Coin not added yet', self::PROBLEM, 'Add it in Trading Assets', '/admin/assets'],
         'assets_unavailable' => ['Coin list could not be loaded', self::PROBLEM, 'Check the bot engine', '/admin/engine'],
         'other_skip' => ['Skipped for another reason', self::PROBLEM, null, null],
@@ -91,6 +95,7 @@ final class SignalHealth
             return self::reason(match (strtolower((string) ($detail['reason'] ?? ''))) {
                 'asset_disabled' => 'asset_off',
                 'strategy_paused' => 'strategy_off',
+                'asset_feed_off' => 'asset_other_feeds',
                 'asset_not_added' => 'asset_missing',
                 'assets_unavailable' => 'assets_unavailable',
                 default => 'rejected',
