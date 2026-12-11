@@ -703,7 +703,9 @@ class AdminInsights
      * They are named "VWMA Reversion - QuantLab (Submaster)" by the ENGINE
      * (hooks.SUBMASTER_STRATEGY, 2026-12-07), whatever QuantLab's alert says —
      * QuantLab sends the master's own "VWMA-Reversion" — so they get their own
-     * card and never fold into the master's.
+     * card and never fold into the master's. A second QuantLab strategy keeps
+     * its own name too ("ANN Strategy V3 - QuantLab (Submaster)", 2026-12-11,
+     * hooks.submaster_strategy), so it gets its own card with no change here.
      *
      * @param  'master'|'customers'|'all'  $scope
      */

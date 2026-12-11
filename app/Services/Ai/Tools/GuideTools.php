@@ -90,7 +90,8 @@ final class GuideTools implements Toolset
                     .'follow the same signals. When the master\'s stack is full, nobody adds.',
                 'sub-master' => 'A SECOND house account (role "submaster", real money, currently on Binance) that trades its OWN '
                     .'signals from QuantLab since 20 Nov 2026, not the master\'s TradingView ones — so its results are not the '
-                    .'master\'s and not a customer\'s. Every one of its trades is named "VWMA Reversion - QuantLab (Submaster)". '
+                    .'master\'s and not a customer\'s. Its trades are named by strategy: "VWMA Reversion - QuantLab (Submaster)", '
+                    .'and since 11 Dec 2026 "ANN Strategy V3 - QuantLab (Submaster)" (BTC, ETH, BNB, RUNE). '
                     .'Never billed, not a customer, not staff. Use who=submaster (trades, accounts, users) or feed=submaster '
                     .'(signals). Its few trades before QuantLab (19–20 Nov 2026, "SubMaster-v1") came from TradingView.',
                 'customer' => 'A user with role "user". Staff (admin, developer, tester, collaborator) are never customers.',
