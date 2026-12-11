@@ -61,6 +61,7 @@ use App\Http\Controllers\SandboxController;
 use App\Http\Controllers\SandboxEmailController;
 use App\Http\Controllers\SandboxInvoiceController;
 use App\Http\Controllers\StrategyController;
+use App\Http\Controllers\StrategySizingController;
 use App\Http\Controllers\StripeWebhookController;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
@@ -461,6 +462,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // Monthly earnings (2026-11-30): every owner's P&L and % per month —
         // names and dollars, full admins only like the two above.
         Route::get('/insights/monthly-earnings', [AdminInsightsController::class, 'monthlyEarnings']);
+        // Strategies → Sizing (2026-12-11): a coin's size changes beside what
+        // each size earned. Base sizes are Trading Assets material: full admins.
+        Route::get('/strategy-sizing', [StrategySizingController::class, 'show']);
         Route::put('/users/{uniId}', [AdminUserController::class, 'update']);
         Route::delete('/users/{uniId}', [AdminUserController::class, 'destroy']);
         Route::post('/users/{uniId}/refresh', [AdminUserController::class, 'refresh'])->middleware('throttle:10,1');

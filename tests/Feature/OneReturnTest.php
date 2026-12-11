@@ -204,6 +204,11 @@ class OneReturnTest extends EngineTestCase
         $binanceEarnings = $this->getJson('/api/admin/insights/monthly-earnings?exchange=binance', $this->headersFor($admin))
             ->assertOk()->json('rows');
         $this->assertEquals(1.98, collect($binanceEarnings)->firstWhere('role', 'master')['months']['2026-11']['pct']);
+
+        // Strategies → Sizing: one coin on one exchange, its closes' shares added.
+        $sizing = $this->getJson('/api/admin/strategy-sizing?exchange=binance&ticker=LTCUSDT&scope=master', $this->headersFor($admin))
+            ->assertOk()->json('trades');
+        $this->assertEquals(1.98, round(array_sum(array_column($sizing, 'share')), 2));
     }
 
     /**
