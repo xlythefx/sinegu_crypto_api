@@ -519,6 +519,56 @@ class AdminInsightsTest extends EngineTestCase
         $this->assertSame('VWMA-Reversion', TradeLog::find($subSignal)->strategy);
     }
 
+    public function test_the_submasters_ann_v3_trades_take_their_short_name(): void
+    {
+        $old = 'ANN Strategy V3 - QuantLab (Submaster)';
+        $new = 'ANN Strategy V3 (QL)';
+        $master = $this->makeUser(['type' => 'master']);
+        $masterAcc = $this->makeAccount($master);
+        $sub = $this->makeUser(['type' => 'submaster']);
+        $subAcc = $this->makeAccount($sub);
+        $subKey = DB::table('binance_accounts')->where('id', $subAcc)->value('api_key');
+        $masterKey = DB::table('binance_accounts')->where('id', $masterAcc)->value('api_key');
+
+        $this->closeTrade('binance', $subAcc, ['strategy' => $old, 'closed_at' => '2026-12-11 10:00:03']);
+        $this->closeTrade('binance', $subAcc, ['strategy' => 'VWMA Reversion - QuantLab (Submaster)', 'closed_at' => '2026-12-11 04:15:01']);
+        // Not the sub-master's: never renamed, whatever it is called.
+        $this->closeTrade('binance', $masterAcc, ['strategy' => $old, 'closed_at' => '2026-12-11 10:00:04']);
+        foreach ([$subKey, $masterKey] as $key) {
+            DB::table('open_strategies')->insert([
+                'exchange' => 'binance', 'api_key' => $key, 'symbol' => 'RUNEUSDT',
+                'position_side' => 'LONG', 'strategy' => $old,
+            ]);
+        }
+        $signal = fn (string $feed, string $strategy) => TradeLog::create([
+            'exchange' => 'binance', 'feed' => $feed, 'action' => 'BUY', 'ticker' => 'RUNEUSDT',
+            'success' => true, 'strategy' => $strategy, 'category' => 'signal', 'target_count' => 1,
+            'filled' => 1, 'skipped' => 0, 'failed' => 0, 'ts' => '2026-12-11 10:00:03', 'details' => [],
+        ])->id;
+        $subSignal = $signal('submaster', $old);
+        $mainSignal = $signal('main', $old);
+        DB::table('strategies')->insert(['strategy_key' => strtolower($old), 'enabled' => false]);
+
+        $migration = require database_path('migrations/2026_12_11_000001_rename_ann_v3_submaster_label.php');
+        $migration->up();
+
+        $labels = fn (string $key) => DB::table('binance_pastpositions')->where('api_key', $key)
+            ->orderBy('closed_at')->pluck('strategy')->all();
+        $this->assertSame(['VWMA Reversion - QuantLab (Submaster)', $new], $labels($subKey));
+        $this->assertSame([$old], $labels($masterKey));
+        $this->assertSame($new, DB::table('open_strategies')->where('api_key', $subKey)->value('strategy'));
+        $this->assertSame($old, DB::table('open_strategies')->where('api_key', $masterKey)->value('strategy'));
+        $this->assertSame($new, TradeLog::find($subSignal)->strategy);
+        $this->assertSame($old, TradeLog::find($mainSignal)->strategy);
+        // A paused card stays paused under its new name.
+        $this->assertSame([$new], DB::table('strategies')->where('enabled', false)->pluck('strategy_key')->all());
+
+        $migration->down();
+        $this->assertSame(['VWMA Reversion - QuantLab (Submaster)', $old], $labels($subKey));
+        $this->assertSame($old, DB::table('open_strategies')->where('api_key', $subKey)->value('strategy'));
+        $this->assertSame($old, TradeLog::find($subSignal)->strategy);
+    }
+
     public function test_admin_can_read_any_users_analytics(): void
     {
         $admin = $this->makeUser(['type' => 'admin']);
