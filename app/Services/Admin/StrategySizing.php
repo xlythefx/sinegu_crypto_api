@@ -58,57 +58,98 @@ final class StrategySizing
 
     /**
      * The coins the tab can open: every asset row plus any coin with closed
-     * trades whose asset row is gone, with its real-money close count.
+     * trades whose asset row is gone, with its real-money closes counted the
+     * way the coin's own view counts them, for both scopes (`master_trades`,
+     * `trades` = everyone) — so the picker's number is the number the page
+     * then shows. The sub-master's TradingView closes before QuantLab are left
+     * out here too.
      *
-     * @return list<array{exchange: string, ticker: string, base_size: ?float, max_size: ?float, enabled: ?bool, trades: int}>
+     * @return list<array<string, mixed>>
      */
     public function coins(): array
     {
         $out = [];
+        $since = Carbon::parse(AdminInsights::SUBMASTER_STRATEGIES_SINCE, 'UTC')->toDateTimeString();
+        $submasterKeys = $this->insights->submasterAccounts()->pluck('api_key')->flip();
         foreach (ExchangeSchema::supported() as $exchange) {
             $schema = ExchangeSchema::for($exchange);
-            $counts = [];
+            $masterKeys = $this->accounts('master', $exchange)->pluck('api_key')->flip();
             $keys = $this->accounts('all', $exchange)->pluck('api_key')->all();
+            $counts = [];
             if ($keys) {
                 DB::table($schema->pastPositions)
                     ->whereIn('api_key', $keys)
                     ->where('is_sandbox', 0)
-                    ->groupBy('symbol')
-                    ->get(['symbol', DB::raw('COUNT(*) as n')])
-                    ->each(function ($r) use (&$counts) {
+                    ->groupBy('symbol', 'api_key')
+                    ->selectRaw(
+                        'symbol, api_key, COUNT(*) as n, MAX(closed_at) as last_at, '
+                        .'SUM(CASE WHEN closed_at >= ? THEN 1 ELSE 0 END) as recent, '
+                        .'MAX(CASE WHEN closed_at >= ? THEN closed_at END) as recent_last_at',
+                        [$since, $since],
+                    )
+                    ->get()
+                    ->each(function ($r) use (&$counts, $masterKeys, $submasterKeys) {
+                        $sub = isset($submasterKeys[$r->api_key]);
+                        $n = (int) ($sub ? $r->recent : $r->n);
+                        if ($n === 0) {
+                            return;
+                        }
+                        $last = $sub ? $r->recent_last_at : $r->last_at;
                         $k = self::coinKey($r->symbol);
-                        $counts[$k] = ['symbol' => $r->symbol, 'n' => ($counts[$k]['n'] ?? 0) + (int) $r->n];
+                        $c = $counts[$k] ?? ['symbol' => $r->symbol, 'n' => 0, 'last' => null, 'master_n' => 0, 'master_last' => null];
+                        $c['n'] += $n;
+                        $c['last'] = self::later($c['last'], $last);
+                        if (isset($masterKeys[$r->api_key])) {
+                            $c['master_n'] += $n;
+                            $c['master_last'] = self::later($c['master_last'], $last);
+                        }
+                        $counts[$k] = $c;
                     });
             }
+
+            $row = fn (string $ticker, ?Asset $asset, ?array $c) => [
+                'exchange' => $exchange,
+                'ticker' => $ticker,
+                'base_size' => $asset ? (float) $asset->base_size : null,
+                'max_size' => $asset ? (float) $asset->max_increments : null,
+                'enabled' => $asset ? (bool) $asset->enabled : null,
+                'asset_image' => $asset?->asset_image,
+                // Signal feeds that may open trades on it; null = every feed.
+                'feeds' => $asset ? Asset::normalizeFeeds($asset->feeds) : null,
+                'trades' => $c['n'] ?? 0,
+                'master_trades' => $c['master_n'] ?? 0,
+                'last_closed_at' => self::stamp($c['last'] ?? null),
+                'master_last_closed_at' => self::stamp($c['master_last'] ?? null),
+            ];
 
             $seen = [];
             foreach (Asset::where('broker', $schema->brokerLabel)->orderBy('ticker')->get() as $asset) {
                 $k = self::coinKey($asset->ticker);
                 $seen[$k] = true;
-                $out[] = [
-                    'exchange' => $exchange,
-                    'ticker' => $asset->ticker,
-                    'base_size' => (float) $asset->base_size,
-                    'max_size' => (float) $asset->max_increments,
-                    'enabled' => (bool) $asset->enabled,
-                    'trades' => $counts[$k]['n'] ?? 0,
-                ];
+                $out[] = $row($asset->ticker, $asset, $counts[$k] ?? null);
             }
             foreach ($counts as $k => $c) {
                 if (! isset($seen[$k])) {
-                    $out[] = [
-                        'exchange' => $exchange,
-                        'ticker' => $c['symbol'],
-                        'base_size' => null,
-                        'max_size' => null,
-                        'enabled' => null,
-                        'trades' => $c['n'],
-                    ];
+                    $out[] = $row($c['symbol'], null, $c);
                 }
             }
         }
 
         return $out;
+    }
+
+    private static function later(?string $a, ?string $b): ?string
+    {
+        if ($a === null || $b === null) {
+            return $a ?? $b;
+        }
+
+        return strcmp((string) $a, (string) $b) >= 0 ? $a : $b;
+    }
+
+    private static function stamp(?string $at): ?string
+    {
+        return $at ? Carbon::parse($at, 'UTC')->toDateTimeString() : null;
     }
 
     /** One coin on one exchange. */

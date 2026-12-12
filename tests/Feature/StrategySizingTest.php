@@ -195,12 +195,26 @@ class StrategySizingTest extends EngineTestCase
     public function test_lists_coins_and_is_for_full_admins_only(): void
     {
         ['admin' => $admin] = $this->scenario();
+        // The sub-master: its TradingView close before QuantLab is left off
+        // the coin's view, so the picker does not count it either.
+        $sub = $this->makeUser(['type' => UserCredential::SUBMASTER]);
+        $s = $this->makeAccount($sub, ['initial_deposit' => 2000, 'balance' => 2000, 'created_at' => '2026-11-01 00:00:00']);
+        $this->closeTrade($s, ['realized_pnl' => 5, 'closed_at' => '2026-11-19 10:00:00']);
+        $this->closeTrade($s, ['realized_pnl' => 5, 'closed_at' => '2026-11-25 10:00:00']);
 
         $coins = $this->getJson('/api/admin/strategy-sizing', $this->headersFor($admin))->assertOk()->json('coins');
         $render = collect($coins)->firstWhere('ticker', 'RENDERUSDT');
         $this->assertSame('binance', $render['exchange']);
-        $this->assertSame(5, $render['trades']);
+        // Master 4 + Alice 1 + the sub-master's QuantLab close; not its 19 Nov one.
+        $this->assertSame(6, $render['trades']);
+        $this->assertSame(4, $render['master_trades']);
+        $this->assertSame('2026-11-25 10:00:00', $render['last_closed_at']);
+        $this->assertSame('2026-11-02 15:00:00', $render['master_last_closed_at']);
+        $this->assertNull($render['feeds']);
         $this->assertEquals(90, $render['base_size']);
+        // The picker's count is the count the coin's own view then shows.
+        $all = $this->getJson('/api/admin/strategy-sizing?ticker=RENDERUSDT&scope=all', $this->headersFor($admin))->json('trades');
+        $this->assertCount($render['trades'], $all);
         // A coin with trades and no asset row is still listed.
         $this->assertSame(1, collect($coins)->firstWhere('ticker', 'LTCUSDT')['trades']);
 
