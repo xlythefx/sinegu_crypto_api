@@ -747,6 +747,11 @@ class AdminTradeLogController extends Controller
             // the same coin (engine, 2026-12-13). Null when no order was sent.
             'order_ms' => SignalDelivery::milliseconds($row['order_ms'] ?? null),
             'queued_ms' => SignalDelivery::milliseconds($row['queued_ms'] ?? null),
+            // The exchange did not answer the entry order in time and a look-up
+            // by our own order id found it filled (engine, 2026-12-04).
+            // Dropped here until 2026-12-13, so the page's pill never showed.
+            'confirmed_late' => ! empty($row['confirmed_late']),
+            'late_error' => isset($row['late_error']) ? (string) $row['late_error'] : null,
             // Exits: the closed trade this account's close produced — entry →
             // exit price and P&L after fees (null until it has been synced).
             'close' => $log && isset($row['uni_id']) ? ($closes["{$log->id}|{$row['uni_id']}"] ?? null) : null,

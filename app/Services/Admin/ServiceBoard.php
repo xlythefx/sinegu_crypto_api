@@ -3,6 +3,7 @@
 namespace App\Services\Admin;
 
 use App\Services\DevBot\SystemStatus;
+use App\Services\EngineCache;
 use App\Services\System\HostProbe;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -61,7 +62,12 @@ class ServiceBoard
     /** A restart this close after an automatic update was that update. */
     private const UPDATE_RESTART_WINDOW_SECONDS = 240;
 
-    public function __construct(private HostProbe $host, private SystemStatus $status, private SignalHealth $signals) {}
+    public function __construct(
+        private HostProbe $host,
+        private SystemStatus $status,
+        private SignalHealth $signals,
+        private EngineCache $engine,
+    ) {}
 
     public function board(bool $fresh = false): array
     {
@@ -124,6 +130,7 @@ class ServiceBoard
         $items[] = $this->item('engine', 'Trading engine', $state, $detail, '/admin/engine', $unit, $update);
 
         $items[] = $this->signalsItem();
+        $items[] = $this->signalQueueItem();
 
         foreach ([
             ['scheduler', 'Scheduled jobs', null],
@@ -178,6 +185,76 @@ class ServiceBoard
         $lines = array_map(fn ($i) => $i['label'].' — '.($i['account'] ?? $i['tickers'][0] ?? '').' ('.$i['count'].'×)', array_slice($h['issues'], 0, 3));
 
         return $this->item('signals', 'Trading (last 24 h)', $state, implode(', ', $parts).' · '.$last, '/admin/trade-logs', lines: $lines);
+    }
+
+    /**
+     * What the engine is doing right now (its /health, 2026-12-13): signals
+     * running, signals waiting for their coin's turn (it runs one signal per
+     * coin at a time), any that waited past the limit and ran out of turn,
+     * and what the restart that started it found left over. Amber for the
+     * last two: each is a signal a person should look at.
+     */
+    private function signalQueueItem(): array
+    {
+        $name = 'Signals in progress';
+        $href = '/admin/trade-logs';
+        $h = $this->engine->health();
+        if ($h === null) {
+            return $this->item('signal_queue', $name, 'unknown', 'the engine is not answering', $href);
+        }
+        $flight = is_array($h['in_flight'] ?? null) ? $h['in_flight'] : null;
+        $queue = is_array($h['coin_queue'] ?? null) ? $h['coin_queue'] : null;
+        if ($flight === null || $queue === null) {
+            return $this->item('signal_queue', $name, 'unknown', 'this engine version does not report it', $href);
+        }
+
+        $running = max((int) ($flight['accepted_not_finished'] ?? 0), (int) ($flight['jobs_running'] ?? 0));
+        $waiting = array_filter(array_map('intval', (array) ($queue['waiting'] ?? [])), fn (int $n) => $n > 0);
+        $outOfTurn = (int) ($queue['out_of_turn'] ?? 0);
+        $longest = (float) ($queue['longest_wait_ms'] ?? 0);
+        $last = is_array($flight['last_restart'] ?? null) ? $flight['last_restart'] : null;
+        $rerun = array_values(array_map('strval', (array) ($last['rerun'] ?? [])));
+        $reported = array_values(array_map('strval', (array) ($last['reported'] ?? [])));
+        $started = is_string($flight['started_at'] ?? null) ? self::clock($flight['started_at']) : null;
+
+        $parts = [$running === 0 ? 'nothing running' : $running.' signal'.($running === 1 ? '' : 's').' running'];
+        if ($waiting !== []) {
+            $n = array_sum($waiting);
+            $parts[] = $n.' waiting for '.(count($waiting) === 1 ? 'their coin' : 'their coins');
+        }
+        if ($longest >= 1) {
+            $parts[] = 'longest wait for a coin '.self::milliseconds($longest);
+        }
+        if ($outOfTurn > 0) {
+            $parts[] = $outOfTurn.' waited too long and ran out of turn';
+        }
+        if ($reported !== []) {
+            $parts[] = count($reported).' signal'.(count($reported) === 1 ? '' : 's').' left by the last restart to check';
+        }
+
+        $lines = [];
+        if ($waiting !== []) {
+            $lines[] = 'Waiting now: '.implode(', ', array_map(fn ($coin, $n) => "{$coin} {$n}", array_keys($waiting), $waiting));
+        }
+        foreach ($rerun as $signal) {
+            $lines[] = 'Run again after the restart: '.$signal;
+        }
+        foreach ($reported as $signal) {
+            $lines[] = 'Left by the restart, check Open positions: '.$signal;
+        }
+        if ($started) {
+            $lines[] = 'Counts since the engine started, '.$started;
+        }
+
+        $state = ($outOfTurn > 0 || $reported !== [] || max([0, ...$waiting]) >= 3) ? 'warning' : 'ok';
+
+        return $this->item('signal_queue', $name, $state, implode(', ', $parts), $href, lines: $lines);
+    }
+
+    /** "640 ms", "1.2 s". */
+    private static function milliseconds(float $ms): string
+    {
+        return $ms < 1000 ? round($ms).' ms' : number_format($ms / 1000, 1).' s';
     }
 
     private function errorsItem(): array

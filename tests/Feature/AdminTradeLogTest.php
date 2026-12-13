@@ -199,6 +199,35 @@ class AdminTradeLogTest extends EngineTestCase
     }
 
     /**
+     * An entry the exchange did not answer in time, found filled by a look-up
+     * (engine, 2026-12-04). The mapper dropped the flag until 2026-12-13, so
+     * the page's "Confirmed after a slow reply" pill never showed.
+     */
+    public function test_a_fill_confirmed_after_a_slow_reply_reaches_the_signal_log(): void
+    {
+        $admin = $this->makeUser(['type' => 'admin']);
+        TradeLog::create([
+            'exchange' => 'binance', 'action' => 'BUY', 'ticker' => 'RENDERUSDT',
+            'success' => true, 'category' => 'signal', 'target_count' => 2,
+            'filled' => 2, 'failed' => 0, 'skipped' => 0,
+            'ts' => '2026-12-03 14:15:00',
+            'details' => [
+                ['status' => 'filled', 'account' => 'Main', 'quantity' => 30,
+                    'confirmed_late' => true, 'late_error' => 'Read timed out. (read timeout=10)'],
+                ['status' => 'filled', 'account' => 'Second', 'quantity' => 30],
+            ],
+        ]);
+
+        $details = $this->getJson('/api/admin/trade-logs', $this->headersFor($admin))->assertOk()->json('logs.0.details');
+        $late = collect($details)->firstWhere('account', 'Main');
+        $plain = collect($details)->firstWhere('account', 'Second');
+        $this->assertTrue($late['confirmed_late']);
+        $this->assertSame('Read timed out. (read timeout=10)', $late['late_error']);
+        $this->assertFalse($plain['confirmed_late']);
+        $this->assertNull($plain['late_error']);
+    }
+
+    /**
      * A deposit-gated skip writes a partial sizing block (no base_size, no
      * quantity). It must survive the mapper without inventing zeros.
      */

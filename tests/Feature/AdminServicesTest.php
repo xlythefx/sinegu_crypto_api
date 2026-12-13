@@ -219,6 +219,52 @@ class AdminServicesTest extends EngineTestCase
         $this->assertSame('ok', $items['pixel_alpha:scheduler']['state']);
     }
 
+    /** Engine /health as an engine from 2026-12-13 on answers it (cached, so the setUp fake is not asked). */
+    private function engineHealth(array $inFlight, array $coinQueue): void
+    {
+        Cache::put('engine:health', ['status' => 'ok', 'exchanges' => ['binance' => [], 'mexc' => [], 'bybit' => []],
+            'pollers' => ['balances', 'positions', 'transfers', 'past-positions', 'mexc-history', 'bybit-history'],
+            'retry_queue_depth' => 0, 'rate_limited_until' => null,
+            'in_flight' => $inFlight + ['accepted_not_finished' => 0, 'jobs_running' => 0, 'started_at' => '2026-12-13T06:05:40Z', 'last_restart' => null],
+            'coin_queue' => $coinQueue + ['waited' => 0, 'out_of_turn' => 0, 'longest_wait_ms' => 0, 'waiting' => []],
+        ], 30);
+    }
+
+    public function test_the_signal_queue_row_says_what_the_engine_is_doing(): void
+    {
+        $this->engineHealth(['jobs_running' => 2], ['waited' => 3, 'longest_wait_ms' => 640.4, 'waiting' => ['LTCUSDT' => 1]]);
+
+        $row = $this->items($this->getJson('/api/admin/services?fresh=1', $this->as('admin'))->assertOk()->json())['pixel_alpha:signal_queue'];
+        $this->assertSame('ok', $row['state']);
+        $this->assertSame('Signals in progress', $row['name']);
+        $this->assertSame('2 signals running, 1 waiting for their coin, longest wait for a coin 640 ms', $row['detail']);
+        $this->assertContains('Waiting now: LTCUSDT 1', $row['lines']);
+        $this->assertContains('Counts since the engine started, 13 Dec 06:05 UTC', $row['lines']);
+    }
+
+    public function test_a_signal_out_of_turn_or_left_by_a_restart_turns_the_row_amber(): void
+    {
+        $this->engineHealth(['last_restart' => [
+            'at' => '2026-12-13T06:05:40Z',
+            'rerun' => ['EXIT_LONG LTCUSDT · Binance · 13 Dec 06:05:02 UTC'],
+            'reported' => ['BUY RENDERUSDT · Binance · 13 Dec 06:05:01 UTC'],
+        ]], ['out_of_turn' => 1]);
+
+        $row = $this->items($this->getJson('/api/admin/services?fresh=1', $this->as('admin'))->json())['pixel_alpha:signal_queue'];
+        $this->assertSame('warning', $row['state']);
+        $this->assertStringContainsString('1 waited too long and ran out of turn', $row['detail']);
+        $this->assertStringContainsString('1 signal left by the last restart to check', $row['detail']);
+        $this->assertContains('Run again after the restart: EXIT_LONG LTCUSDT · Binance · 13 Dec 06:05:02 UTC', $row['lines']);
+        $this->assertContains('Left by the restart, check Open positions: BUY RENDERUSDT · Binance · 13 Dec 06:05:01 UTC', $row['lines']);
+    }
+
+    public function test_an_older_engine_leaves_the_signal_queue_row_unknown(): void
+    {
+        $row = $this->items($this->getJson('/api/admin/services?fresh=1', $this->as('admin'))->json())['pixel_alpha:signal_queue'];
+        $this->assertSame('unknown', $row['state']);
+        $this->assertSame('this engine version does not report it', $row['detail']);
+    }
+
     public function test_it_never_returns_a_secret(): void
     {
         config(['services.engine.admin_secret' => 'engine-admin-secret-xyz']);
