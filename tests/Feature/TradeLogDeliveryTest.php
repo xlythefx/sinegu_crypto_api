@@ -119,4 +119,44 @@ class TradeLogDeliveryTest extends EngineTestCase
 
         $this->assertCount(3, $this->getJson('/api/admin/trade-logs', $this->headers())->json('logs'));
     }
+
+    public function test_the_row_says_when_the_first_and_last_orders_left(): void
+    {
+        // Engine 2026-12-13: each account that sent an order carries order_ms
+        // (from the signal reaching us), and queued_ms when the signal waited
+        // for the one ahead of it on the same coin.
+        $this->ingest([
+            'received_at' => '2026-12-13T14:15:02.000Z', 'ack_ms' => 1.4,
+            'details' => [
+                ['uni_id' => 'u1', 'account' => 'master', 'status' => 'filled', 'order_ms' => 182.44, 'queued_ms' => 640.0],
+                ['uni_id' => 'u2', 'account' => 'two', 'status' => 'filled', 'order_ms' => 391.06, 'queued_ms' => 640.0],
+                ['uni_id' => 'u3', 'account' => 'three', 'status' => 'skipped', 'reason' => 'maxed sizing'],
+                ['uni_id' => 'u4', 'account' => 'four', 'status' => 'failed', 'order_ms' => 'soon'],
+            ],
+        ])->assertStatus(201);
+
+        $row = $this->getJson('/api/admin/trade-logs', $this->headers())->assertOk()->json('logs.0');
+        $this->assertSame(182.4, $row['delivery']['first_order_ms']);
+        $this->assertSame(391.1, $row['delivery']['last_order_ms']);
+        $this->assertEqualsWithDelta(640.0, $row['delivery']['queued_ms'], 0.001);
+
+        $byAccount = collect($row['details'])->keyBy('uni_id');
+        $this->assertSame(182.4, $byAccount['u1']['order_ms']);
+        $this->assertEqualsWithDelta(640.0, $byAccount['u1']['queued_ms'], 0.001);
+        $this->assertNull($byAccount['u3']['order_ms']);
+        $this->assertNull($byAccount['u4']['order_ms']); // malformed = dropped, never an error
+    }
+
+    public function test_no_order_sent_means_no_order_times(): void
+    {
+        $this->ingest([
+            'received_at' => '2026-12-13T14:15:02.000Z', 'ack_ms' => 1,
+            'details' => [['uni_id' => 'u1', 'status' => 'skipped', 'reason' => 'maxed sizing']],
+        ]);
+
+        $delivery = $this->getJson('/api/admin/trade-logs', $this->headers())->json('logs.0.delivery');
+        $this->assertNull($delivery['first_order_ms']);
+        $this->assertNull($delivery['last_order_ms']);
+        $this->assertNull($delivery['queued_ms']);
+    }
 }

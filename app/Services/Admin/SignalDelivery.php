@@ -68,7 +68,50 @@ class SignalDelivery
             'transit_ms' => $transit,
             'ack_ms' => $ack,
             'slow' => self::isSlow($transit, $ack),
+        ] + self::orderTimes($log->details);
+    }
+
+    /**
+     * When the accounts' orders left, counted from the moment the signal
+     * reached us (engine, 2026-12-13): the first and the last account's
+     * `order_ms`, and `queued_ms` when the signal waited for the one ahead of
+     * it on the same coin (the engine runs one signal per coin at a time).
+     * Nulls when no order was sent (every account skipped) or the engine
+     * predates the fields.
+     *
+     * @return array{first_order_ms: ?float, last_order_ms: ?float, queued_ms: ?float}
+     */
+    public static function orderTimes(mixed $details): array
+    {
+        $orders = [];
+        $queued = null;
+        foreach (is_array($details) ? $details : [] as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $ms = self::milliseconds($row['order_ms'] ?? null);
+            if ($ms !== null) {
+                $orders[] = $ms;
+            }
+            $wait = self::milliseconds($row['queued_ms'] ?? null);
+            if ($wait !== null) {
+                $queued = max($queued ?? 0.0, $wait);
+            }
+        }
+
+        return [
+            'first_order_ms' => $orders ? min($orders) : null,
+            'last_order_ms' => $orders ? max($orders) : null,
+            'queued_ms' => $queued,
         ];
+    }
+
+    /** A non-negative number of milliseconds under an hour, else null. */
+    public static function milliseconds(mixed $value): ?float
+    {
+        return is_numeric($value) && (float) $value >= 0 && (float) $value < 3_600_000
+            ? round((float) $value, 1)
+            : null;
     }
 
     /** ISO 8601 UTC with milliseconds ("2026-10-24T14:15:09.120Z"), or null. */

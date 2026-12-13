@@ -742,6 +742,11 @@ class AdminTradeLogController extends Controller
             'quantity' => isset($row['quantity']) ? (float) $row['quantity'] : null,
             'fill_price' => isset($row['fill_price']) ? (float) $row['fill_price'] : null,
             'closed_quantity' => isset($row['closed_quantity']) ? (float) $row['closed_quantity'] : null,
+            // When this account's order left, in ms from the signal reaching us,
+            // and how long the signal first waited for the one ahead of it on
+            // the same coin (engine, 2026-12-13). Null when no order was sent.
+            'order_ms' => SignalDelivery::milliseconds($row['order_ms'] ?? null),
+            'queued_ms' => SignalDelivery::milliseconds($row['queued_ms'] ?? null),
             // Exits: the closed trade this account's close produced — entry →
             // exit price and P&L after fees (null until it has been synced).
             'close' => $log && isset($row['uni_id']) ? ($closes["{$log->id}|{$row['uni_id']}"] ?? null) : null,
