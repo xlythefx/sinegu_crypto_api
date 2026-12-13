@@ -457,6 +457,37 @@ class ExecutionQualityTest extends EngineTestCase
         $this->assertStringStartsWith('⚠️ Worse than usual', $message['lines'][0]);
     }
 
+    public function test_a_sub_master_alert_without_a_price_is_measured_on_arrival(): void
+    {
+        // QuantLab's alerts (the sub-master's) carry no price: on prod all
+        // 272 between 30 Nov and 13 Dec 2026 did not.
+        $this->twoSignals();
+        $sub = $this->makeUser(['type' => 'submaster', 'name' => 'Sub']);
+        $subKey = 'skey-'.$sub;
+        $this->makeAccount($sub, ['api_key' => $subKey]);
+        // A short arriving with the book at 9.98 / 10.02 (mid 10.00), filled
+        // at 9.99: 10 bp worse than the market on arrival.
+        $log = $this->signal('SELL', 10.00, 39_600, [9.98, 10.02, 20.0], [$sub], 'submaster', 'DEXEUSDT');
+        $log->forceFill(['price' => null])->save();
+        $this->fill($sub, $subKey, 'SELL', 9.99, 10, 39_600, 90, 'DEXEUSDT');
+
+        $group = collect($this->report()['groups'])->firstWhere('role', 'submaster');
+        $this->assertNull($group['slip_signal_bps']);
+        $this->assertEqualsWithDelta(10.0, $group['slip_arrival_bps'], 0.01);
+
+        $now = ['summary' => ['signals' => 1, 'fills' => 1, 'notional_usd' => 99.9, 'first_fill_ms' => 90,
+            'last_fill_ms' => null, 'slip_signal_bps' => null, 'cost_signal_usd' => null, 'customers_gap_bps' => null],
+            'filters' => ['from' => '2026-12-07', 'to' => '2026-12-13'], 'by_coin' => [],
+            'groups' => [
+                $group,
+                ['role' => 'submaster', 'fills' => 3, 'slip_signal_bps' => null, 'cost_signal_usd' => null,
+                    'slip_arrival_bps' => null, 'cost_arrival_usd' => null, 'gap_master_bps' => null],
+            ]];
+        $lines = ExecutionWeeklyNote::message($now, null, 'https://example.test')['lines'];
+        $this->assertContains('• Sub-master (its own signals): its alerts carry no price; vs the market on arrival 0.10% worse · $0.10 lost', $lines);
+        $this->assertContains('• Sub-master (its own signals): not measured (its alerts carry no price)', $lines);
+    }
+
     public function test_a_quiet_week_sends_nothing(): void
     {
         Http::fake();

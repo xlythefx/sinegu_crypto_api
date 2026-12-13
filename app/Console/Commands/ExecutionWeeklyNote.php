@@ -130,7 +130,17 @@ class ExecutionWeeklyNote extends Command
         if ($groups !== []) {
             $lines[] = 'By group, vs the alert:';
             foreach ($groups as $g) {
-                $line = '• '.(self::GROUP_LABEL[$g['role']] ?? $g['role']).': '.self::pct($g['slip_signal_bps']).self::cost($g['cost_signal_usd']);
+                $line = '• '.(self::GROUP_LABEL[$g['role']] ?? $g['role']).': ';
+                if ($g['slip_signal_bps'] !== null) {
+                    $line .= self::pct($g['slip_signal_bps']).self::cost($g['cost_signal_usd']);
+                } elseif (($g['slip_arrival_bps'] ?? null) !== null) {
+                    // QuantLab's alerts (the sub-master) carry no price, so
+                    // the market when the alert arrived is the only yardstick.
+                    $line .= 'its alerts carry no price; vs the market on arrival '
+                        .self::pct($g['slip_arrival_bps']).self::cost($g['cost_arrival_usd'] ?? null);
+                } else {
+                    $line .= 'not measured (its alerts carry no price)';
+                }
                 if ($g['role'] === 'customer' && $g['gap_master_bps'] !== null) {
                     $line .= '; '.self::vsMaster($g['gap_master_bps']);
                 }
