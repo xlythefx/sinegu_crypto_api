@@ -8,6 +8,7 @@ use App\Services\Exchanges\ExchangeSchema;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
@@ -300,7 +301,11 @@ class AdminManualTradeController extends Controller
 
         for ($i = 0; $i < $increments; $i++) {
             try {
-                $response = Http::timeout(20)->post($url, $payload);
+                // Each copy is its own signal. The engine ignores a repeat of a
+                // signal it took moments ago (2026-12-13), and these copies are
+                // otherwise identical — without an id, increment 2 would be read
+                // as a duplicate of increment 1 and never traded.
+                $response = Http::timeout(20)->post($url, $payload + ['signal_id' => 'console-'.Str::uuid()]);
                 $body = $response->json() ?? ['raw' => substr((string) $response->body(), 0, 500)];
                 $responses[] = ['status' => $response->status(), 'body' => $body];
                 $response->successful() ? $sent++ : $failed++;

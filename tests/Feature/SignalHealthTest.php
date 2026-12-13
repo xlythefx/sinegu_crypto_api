@@ -95,6 +95,8 @@ class SignalHealthTest extends EngineTestCase
             ['asset_feed_off', 'asset_other_feeds', 'normal'],
             ['asset_not_added', 'asset_missing', 'problem'],
             ['assets_unavailable', 'assets_unavailable', 'problem'],
+            // A repeat of a signal already traded, ignored (2026-12-13).
+            ['duplicate_signal', 'duplicate', 'normal'],
             ['side_LONG_blocks_SELL', 'rejected', 'problem'],
             ['no_accounts', 'rejected', 'problem'],
         ];

@@ -119,6 +119,24 @@ class AdminManualTradeTest extends EngineTestCase
         Http::assertSentCount(1);
     }
 
+    public function test_each_increment_carries_its_own_signal_id(): void
+    {
+        // The engine ignores a repeat of a signal it took moments ago
+        // (2026-12-13); the console's copies are otherwise identical, so
+        // without a distinct id increments 2 and 3 would never trade.
+        Http::fake(['*' => Http::response(['accepted' => true], 200)]);
+
+        $this->postJson('/api/admin/manual-trade/send', [
+            'exchange' => 'binance', 'target' => 'local',
+            'action' => 'BUY', 'symbol' => 'BTCUSDT', 'increments' => 3,
+        ], $this->admin())->assertOk();
+
+        $ids = Http::recorded()->map(fn ($pair) => $pair[0]->data()['signal_id'] ?? null);
+        $this->assertCount(3, $ids);
+        $this->assertSame(3, $ids->filter()->unique()->count());
+        $ids->each(fn ($id) => $this->assertStringStartsWith('console-', $id));
+    }
+
     public function test_engine_rejection_surfaces_as_502(): void
     {
         Http::fake(['*' => Http::response(['error' => 'Unauthorized'], 403)]);

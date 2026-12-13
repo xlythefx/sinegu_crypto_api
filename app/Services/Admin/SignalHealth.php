@@ -61,6 +61,10 @@ final class SignalHealth
         // and SANTOS for the sub-master only). Refused on purpose, like a
         // coin turned off; exits still run.
         'asset_other_feeds' => ['Coin is for other accounts only', self::NORMAL, 'Open Trading Assets', '/admin/assets'],
+        // The same signal arrived again seconds after the one the engine
+        // traded, and the copy was ignored (2026-12-13). The guard working;
+        // the usual cause is one TradingView alert saved twice.
+        'duplicate' => ['Duplicate signal ignored', self::NORMAL, null, null],
         'asset_missing' => ['Coin not added yet', self::PROBLEM, 'Add it in Trading Assets', '/admin/assets'],
         'assets_unavailable' => ['Coin list could not be loaded', self::PROBLEM, 'Check the bot engine', '/admin/engine'],
         'other_skip' => ['Skipped for another reason', self::PROBLEM, null, null],
@@ -98,6 +102,7 @@ final class SignalHealth
                 'asset_feed_off' => 'asset_other_feeds',
                 'asset_not_added' => 'asset_missing',
                 'assets_unavailable' => 'assets_unavailable',
+                'duplicate_signal' => 'duplicate',
                 default => 'rejected',
             });
         }
