@@ -18,6 +18,7 @@ use App\Http\Controllers\AdminCreativeVideoController;
 use App\Http\Controllers\AdminCreativesController;
 use App\Http\Controllers\AdminDatabaseController;
 use App\Http\Controllers\AdminEngineController;
+use App\Http\Controllers\AdminExecutionController;
 use App\Http\Controllers\AdminInsightsController;
 use App\Http\Controllers\AdminInvoiceController;
 use App\Http\Controllers\AdminMaintenanceController;
@@ -496,6 +497,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // TradingView (main feed) vs QuantLab (test feed), paired (FeedComparison).
         Route::get('/trade-logs/compare', [AdminTradeLogController::class, 'compare']);
         Route::get('/trade-logs/{id}', [AdminTradeLogController::class, 'show']);
+        // Execution quality: order speed + slippage per coin / day / place in
+        // line / order size (ExecutionQuality). Read-only, full admins.
+        Route::get('/execution', [AdminExecutionController::class, 'index']);
 
         Route::get('/invoices', [AdminInvoiceController::class, 'index']);
         Route::get('/invoices/{id}', [AdminInvoiceController::class, 'show']);
@@ -552,6 +556,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // Bot Engine ops page: systemd state + health, journal tail, restart.
         Route::get('/engine/status', [AdminEngineController::class, 'status']);
         Route::get('/engine/logs', [AdminEngineController::class, 'logs']);
+        // What the bot runs with + where it disagrees with the website.
+        Route::get('/engine/settings', [AdminEngineController::class, 'settings']);
         Route::post('/engine/restart', [AdminEngineController::class, 'restart']);
         // Render a daily/weekly/monthly recap and send it to the ADMIN chat as
         // a test — never the public channel. Forwarded to the engine.

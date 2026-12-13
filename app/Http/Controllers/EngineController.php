@@ -17,6 +17,7 @@ use App\Models\OpenStrategy;
 use App\Models\Strategy;
 use App\Models\TradeLog;
 use App\Models\UserCredential;
+use App\Services\Admin\ExecutionQuality;
 use App\Services\Admin\SignalDelivery;
 use App\Services\Assets\StreakSizing;
 use App\Services\Notifications\TradeAlerts;
@@ -359,6 +360,11 @@ class EngineController extends Controller
         // dropped, never a 422 that would lose the whole signal's row.
         $data += SignalDelivery::fromPayload(
             $request->input('sent_at'), $request->input('received_at'), $request->input('ack_ms'),
+        );
+        // Binance's book when the signal arrived (Execution quality), as
+        // lenient: a bad value is no quote, never a lost row.
+        $data += ExecutionQuality::arrivalFromPayload(
+            $request->input('arrival_bid'), $request->input('arrival_ask'), $request->input('arrival_quote_ms'),
         );
 
         $log = TradeLog::create($data + ['exchange' => $exchange]);

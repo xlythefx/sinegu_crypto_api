@@ -41,6 +41,11 @@ class TradeLog extends Model
         'received_at',
         'transit_ms',
         'ack_ms',
+        // Binance's best bid / ask when the signal arrived, and when it was
+        // read (ExecutionQuality): the "price at arrival".
+        'arrival_bid',
+        'arrival_ask',
+        'arrival_quote_ms',
     ];
 
     protected function casts(): array
@@ -56,6 +61,9 @@ class TradeLog extends Model
             'received_at' => MillisecondDateTime::class,
             'transit_ms' => 'integer',
             'ack_ms' => 'float',
+            'arrival_bid' => 'float',
+            'arrival_ask' => 'float',
+            'arrival_quote_ms' => 'float',
         ];
     }
 

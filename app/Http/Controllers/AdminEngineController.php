@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\GuardsEngineExchange;
 use App\Models\ExchangeAccount;
+use App\Services\Admin\EngineSettings;
 use App\Services\EngineCache;
 use App\Services\Exchanges\ExchangeSchema;
 use Illuminate\Http\JsonResponse;
@@ -319,6 +320,16 @@ class AdminEngineController extends Controller
             'telegram' => (bool) $response->json('telegram'),
             'messages' => $messages,
         ]);
+    }
+
+    /**
+     * GET /api/admin/engine/settings — what the bot runs with (its .env as
+     * loaded at start) and where it disagrees with the website. Read-only;
+     * credentials come as set / not set only (EngineSettings).
+     */
+    public function settings(EngineSettings $settings): JsonResponse
+    {
+        return response()->json(['success' => true] + $settings->read());
     }
 
     public function restart(): JsonResponse

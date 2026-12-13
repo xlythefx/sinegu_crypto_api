@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\TradeLog;
+use App\Services\Admin\ExecutionQuality;
 use App\Services\Admin\FeedComparison;
 use App\Services\Admin\SignalDelivery;
 use App\Services\Admin\SignalHealth;
@@ -111,9 +112,11 @@ class AdminTradeLogController extends Controller
         $pageRuns = $pageLogs->concat($pageLogs->flatMap(fn (TradeLog $l) => $retries[$l->id] ?? []));
         $closes = $this->closesFor($pageRuns);
         $names += $this->userNames($pageRuns);
+        $execution = $this->execution($pageLogs);
 
         $logs = $page->map(fn (array $item) => isset($item['log'])
-            ? $this->mapLog($item['log'], $names, $matcher, $retries[$item['log']->id] ?? [], $closes)
+            ? $this->mapLog($item['log'], $names, $matcher, $retries[$item['log']->id] ?? [], $closes,
+                $execution[$item['log']->id] ?? null)
             : $this->mapOutside($item['outside']));
 
         // Counted from the folded rows the list shows whenever the window holds
@@ -614,7 +617,8 @@ class AdminTradeLogController extends Controller
 
         return response()->json([
             'success' => true,
-            'log' => $this->mapLog($log, $this->userNames(collect([$log])), null, [], $this->closesFor(collect([$log]))),
+            'log' => $this->mapLog($log, $this->userNames(collect([$log])), null, [], $this->closesFor(collect([$log])),
+                $this->execution(collect([$log]))[$log->id] ?? null),
         ]);
     }
 
@@ -643,8 +647,10 @@ class AdminTradeLogController extends Controller
      * @param  list<TradeLog>  $retries  this signal's folded retry runs
      * @param  array<string, array<string, mixed>>  $closes  closesFor()
      */
-    private function mapLog(TradeLog $log, array $names, ?callable $matcher = null, array $retries = [], array $closes = []): array
-    {
+    private function mapLog(
+        TradeLog $log, array $names, ?callable $matcher = null, array $retries = [], array $closes = [],
+        ?array $execution = null,
+    ): array {
         $details = is_array($log->details) ? $log->details : [];
         $problems = 0;
         $normal = 0;
@@ -706,8 +712,30 @@ class AdminTradeLogController extends Controller
             // When TradingView fired it, when we got it, how fast we answered
             // (null = the engine recorded no timing: older rows, retries).
             'delivery' => SignalDelivery::present($log),
+            // The signal's price against the market when it arrived and the
+            // master's fill, plus each account's own fill (ExecutionQuality);
+            // null until the fills are in, and for demo-only signals.
+            'execution' => $execution,
             'ts' => optional($log->ts)->toIso8601String(),
         ];
+    }
+
+    /**
+     * Execution blocks for these rows. Best-effort: the Signal Log must load
+     * even if the measuring fails.
+     *
+     * @param  Collection<int, TradeLog>  $logs
+     * @return array<int, array<string, mixed>>
+     */
+    private function execution(Collection $logs): array
+    {
+        try {
+            return app(ExecutionQuality::class)->forSignalLog($logs);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
+        }
     }
 
     /**
