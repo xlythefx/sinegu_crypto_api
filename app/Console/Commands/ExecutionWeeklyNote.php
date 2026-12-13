@@ -11,10 +11,12 @@ use Illuminate\Support\Carbon;
  * The weekly execution note for the admin Telegram group (2026-12-13, the
  * user: "so nobody has to open the page"): last week's (Mon–Sun, UTC days)
  * order speed and price against the alert, in % and dollars, how much of it
- * happened before the alert reached us, customers against the master, the
- * costliest coin, and the week before for comparison. Main feed, every
- * exchange, real money only: the figures are ExecutionQuality's, the same as
- * the page the message links to.
+ * happened before the alert reached us, the master, the sub-master and the
+ * customers side by side, the costliest coin, and the week before for
+ * comparison. A week clearly worse or slower than the 4 weeks before it is
+ * flagged at the top (verdict()). Every real-money feed (main + sub-master),
+ * every exchange: the figures are ExecutionQuality's, the same as the page
+ * the message links to.
  *
  *   php artisan execution:weekly-note            last full week, sent
  *   php artisan execution:weekly-note --dry-run  printed, not sent
@@ -25,6 +27,29 @@ class ExecutionWeeklyNote extends Command
     protected $signature = 'execution:weekly-note {--from=} {--to=} {--dry-run}';
 
     protected $description = 'Post last week’s order speed and price summary to the admin Telegram group';
+
+    /** "Usual" = the 4 weeks before the week reported. */
+    public const USUAL_DAYS = 28;
+
+    /** Too few fills in those weeks to call anything usual: no verdict. */
+    public const USUAL_MIN_FILLS = 20;
+
+    /** Worse than usual: at least 0.03 % more than usual AND 1.5 × it. */
+    public const WORSE_MIN_BPS = 3.0;
+
+    public const WORSE_RATIO = 1.5;
+
+    /** Slower than usual: a typical first fill at least 150 ms AND 1.5 × slower. */
+    public const SLOWER_MIN_MS = 150;
+
+    public const SLOWER_RATIO = 1.5;
+
+    private const GROUP_LABEL = [
+        'master' => 'Master',
+        'submaster' => 'Sub-master (its own signals)',
+        'customer' => 'Customers',
+        'staff' => 'Other staff',
+    ];
 
     public function handle(ExecutionQuality $quality, EngineCache $engine): int
     {
@@ -38,7 +63,12 @@ class ExecutionWeeklyNote extends Command
             'from' => $from->copy()->subDays($days)->toDateString(),
             'to' => $from->copy()->subDay()->toDateString(),
         ]);
-        $message = self::message($now, $before, rtrim((string) config('services.dev_bot.site_url', 'https://pixel-alpha.com'), '/'));
+        $usual = $quality->report([
+            'from' => $from->copy()->subDays(self::USUAL_DAYS)->toDateString(),
+            'to' => $from->copy()->subDay()->toDateString(),
+        ]);
+        $site = rtrim((string) config('services.dev_bot.site_url', 'https://pixel-alpha.com'), '/');
+        $message = self::message($now, $before, $site, $usual);
         if ($message === null) {
             $this->info('Nothing to report (no fills measured in the window).');
 
@@ -64,16 +94,19 @@ class ExecutionWeeklyNote extends Command
     /**
      * @param  array<string, mixed>  $now  ExecutionQuality::report for the week
      * @param  array<string, mixed>|null  $before  the same for the week before
-     * @return array{title: string, lines: list<string>, link: string}|null
+     * @param  array<string, mixed>|null  $usual  the same for the 4 weeks before
+     * @return array{title: string, lines: list<string>, link: string, flagged: bool}|null
      */
-    public static function message(array $now, ?array $before, string $site): ?array
+    public static function message(array $now, ?array $before, string $site, ?array $usual = null): ?array
     {
         $s = $now['summary'];
         if (($s['fills'] ?? 0) === 0) {
             return null;
         }
+        $verdict = self::verdict($now, $usual);
 
         $lines = [
+            ...$verdict['flags'],
             "{$s['signals']} signals · {$s['fills']} fills · ".self::money((float) $s['notional_usd']).' traded',
         ];
         if ($s['first_fill_ms'] !== null) {
@@ -93,7 +126,18 @@ class ExecutionWeeklyNote extends Command
             $lines[] = '• before the alert reached us: '.self::pct($split['before_bps']).self::cost($split['before_usd']);
             $lines[] = '• our own part, after it arrived: '.self::pct($split['ours_bps']).self::cost($split['ours_usd']);
         }
-        if ($s['customers_gap_bps'] !== null) {
+        $groups = array_values(array_filter($now['groups'] ?? [], fn ($g) => ($g['fills'] ?? 0) > 0));
+        if ($groups !== []) {
+            $lines[] = 'By group, vs the alert:';
+            foreach ($groups as $g) {
+                $line = '• '.(self::GROUP_LABEL[$g['role']] ?? $g['role']).': '.self::pct($g['slip_signal_bps']).self::cost($g['cost_signal_usd']);
+                if ($g['role'] === 'customer' && $g['gap_master_bps'] !== null) {
+                    $line .= '; '.self::vsMaster($g['gap_master_bps']);
+                }
+                $lines[] = $line;
+            }
+        } elseif ($s['customers_gap_bps'] !== null) {
+            // An API without `groups`.
             $lines[] = 'Customers vs the master: '.self::pct($s['customers_gap_bps']);
         }
         $costly = collect($now['by_coin'] ?? [])->filter(fn ($c) => ($c['cost_signal_usd'] ?? 0) > 0)
@@ -107,6 +151,9 @@ class ExecutionWeeklyNote extends Command
             $lines[] = 'The week before: '.self::pct($prev['slip_signal_bps']).self::cost($prev['cost_signal_usd'])
                 .', first fill in '.self::seconds($prev['first_fill_ms']);
         }
+        if ($verdict['normal'] !== null) {
+            $lines[] = $verdict['normal'];
+        }
 
         $from = $now['filters']['from'];
         $to = $now['filters']['to'];
@@ -116,7 +163,58 @@ class ExecutionWeeklyNote extends Command
             'title' => "Order speed and price — {$range}",
             'lines' => $lines,
             'link' => $site.'/admin/execution?'.http_build_query(['date' => 'custom', 'from' => $from, 'to' => $to]),
+            'flagged' => $verdict['flags'] !== [],
         ];
+    }
+
+    /**
+     * Was this week clearly worse or slower than the 4 weeks before it? Both
+     * tests need a real difference AND a big share of the usual, so a tiny
+     * usual figure (0.01 % → 0.02 %) never raises an alarm. No usual weeks,
+     * or too few fills in them, = no verdict at all, rather than a guess.
+     *
+     * @param  array<string, mixed>  $now
+     * @param  array<string, mixed>|null  $usual
+     * @return array{flags: list<string>, normal: ?string}
+     */
+    public static function verdict(array $now, ?array $usual): array
+    {
+        $s = $now['summary'];
+        $u = $usual['summary'] ?? null;
+        if (! is_array($u) || ($u['fills'] ?? 0) < self::USUAL_MIN_FILLS) {
+            return ['flags' => [], 'normal' => null];
+        }
+
+        $flags = [];
+        $slip = $s['slip_signal_bps'] ?? null;
+        $usualSlip = $u['slip_signal_bps'] ?? null;
+        if ($slip !== null && $usualSlip !== null && $slip - $usualSlip >= self::WORSE_MIN_BPS
+            && ($usualSlip <= 0 || $slip >= $usualSlip * self::WORSE_RATIO)) {
+            $flags[] = '⚠️ Worse than usual: '.self::pct($slip).' than the alert, against '
+                .self::pct($usualSlip).' in the 4 weeks before';
+        }
+        $speed = $s['first_fill_ms'] ?? null;
+        $usualSpeed = $u['first_fill_ms'] ?? null;
+        if ($speed !== null && $usualSpeed !== null && $speed - $usualSpeed >= self::SLOWER_MIN_MS
+            && $speed >= $usualSpeed * self::SLOWER_RATIO) {
+            $flags[] = '⚠️ Slower than usual: a typical account filled in '.self::seconds($speed)
+                .', against '.self::seconds($usualSpeed).' in the 4 weeks before';
+        }
+
+        return [
+            'flags' => $flags,
+            'normal' => $flags === []
+                ? 'A normal week (the 4 weeks before: '.self::pct($usualSlip).', first fill in '.self::seconds($usualSpeed).')'
+                : null,
+        ];
+    }
+
+    /** "0.01% worse than the master", "about the same as the master". */
+    private static function vsMaster(float $bps): string
+    {
+        $words = self::pct($bps);
+
+        return $words === 'about the same' ? 'about the same as the master' : $words.' than the master';
     }
 
     /** Basis points in words: "0.15% worse", "0.02% better", "about the same". */

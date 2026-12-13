@@ -36,7 +36,12 @@ use Illuminate\Support\Facades\DB;
  * the part of the slippage that happened before we had the signal.
  *
  * Real money only (demo, sandbox and SBXINV- accounts never count), retries
- * left out (a retry has no arrival time), the test feed left out. Fills reach
+ * left out (a retry has no arrival time), the test feed left out. Every
+ * real-money feed by default (main + the sub-master's own, the user
+ * 2026-12-13: "include submaster as everything"), measured per group too:
+ * master, sub-master, customers (`groups`). The sub-master trades its own
+ * signals alone, so "place in line" and "the last account filled" read only
+ * the signals two or more accounts traded (`line`). Fills reach
  * the table with the closed-trades poller, a few minutes after the trade, so
  * the newest signals are measured a little later. Cached CACHE_SECONDS.
  */
@@ -78,9 +83,13 @@ class ExecutionQuality
         [2_000, null, '2 s and more'],
     ];
 
-    public const SCOPES = ['all', 'master', 'customers'];
+    public const SCOPES = ['all', 'master', 'submaster', 'customers'];
 
-    public const FEEDS = ['main', 'submaster', 'all'];
+    /** `all` = every real-money feed (TradeLog::REPORTED_FEEDS: main + sub-master), the default. */
+    public const FEEDS = ['all', 'main', 'submaster'];
+
+    /** The groups measured side by side, in this order (`staff` only when it traded). */
+    public const GROUPS = ['master', 'submaster', 'customer', 'staff'];
 
     /**
      * The arrival quote from an engine payload. Lenient like
@@ -143,7 +152,7 @@ class ExecutionQuality
             'type' => $pick('type', ['all', 'entry', 'exit'], 'all'),
             'side' => $pick('side', ['all', 'long', 'short'], 'all'),
             'scope' => $pick('scope', self::SCOPES, 'all'),
-            'feed' => $pick('feed', self::FEEDS, 'main'),
+            'feed' => $pick('feed', self::FEEDS, 'all'),
         ];
     }
 
@@ -158,7 +167,7 @@ class ExecutionQuality
     {
         $f = self::filters($input);
 
-        return Cache::remember('execution-quality:v2:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
+        return Cache::remember('execution-quality:v3:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
     }
 
     /**
@@ -228,6 +237,7 @@ class ExecutionQuality
         $records = $this->records($logs);
         $records = array_values(array_filter($records, fn ($r) => match ($f['scope']) {
             'master' => $r['role'] === 'master',
+            'submaster' => $r['role'] === 'submaster',
             'customers' => $r['role'] === 'customer',
             default => true,
         }));
@@ -252,6 +262,7 @@ class ExecutionQuality
                 'first_day' => self::FIRST_DAY,
             ],
             'summary' => $this->summary($records, $bySignal, $measured),
+            'groups' => $this->groups($records, $bySignal),
             'split' => $this->split($records),
             'speed_buckets' => $this->speedBuckets($records),
             'daily' => $this->daily($records, $bySignal, $measured),
@@ -413,6 +424,7 @@ class ExecutionQuality
                 'slip_arrival_bps' => $mid !== null ? $sign * ($vwap - $mid) / $mid * 10_000 : null,
                 'gap_master_bps' => null,
                 'place' => null,
+                'line' => 1,
             ];
         }
 
@@ -434,6 +446,7 @@ class ExecutionQuality
                 <=> [$records[$y]['first_ms'], $records[$y]['role'] !== 'master']);
             foreach ($indexes as $n => $i) {
                 $records[$i]['place'] = $n + 1;
+                $records[$i]['line'] = count($indexes);
                 if ($master !== null && $records[$i]['role'] !== 'master') {
                     $records[$i]['gap_master_bps'] = $sign * ($records[$i]['vwap'] - $master) / $master * 10_000;
                 }
@@ -543,7 +556,7 @@ class ExecutionQuality
     private function summary(array $records, array $bySignal, array $facts): array
     {
         $customers = array_values(array_filter($records, fn ($r) => $r['role'] === 'customer'));
-        $lastPerSignal = array_map(fn ($rs) => max(array_column($rs, 'last_ms')), $bySignal);
+        $lastPerSignal = self::lastFills($bySignal);
         // When the orders LEFT (the engine's own times, since 13 Dec 2026):
         // per signal the first and the last account's, then the typical signal.
         $firstOrder = [];
@@ -587,7 +600,7 @@ class ExecutionQuality
         $out = [];
         foreach ($days as $day => $rs) {
             $signals = array_unique(array_column($rs, 'log_id'));
-            $last = array_map(fn ($id) => max(array_column($bySignal[$id], 'last_ms')), $signals);
+            $last = self::lastFills(array_intersect_key($bySignal, array_flip($signals)));
             $transit = self::present(array_map(fn ($id) => $facts[$id]['transit_ms'] ?? null, $signals));
             $masters = array_values(array_filter($rs, fn ($r) => $r['role'] === 'master'));
             $customers = array_values(array_filter($rs, fn ($r) => $r['role'] === 'customer'));
@@ -678,7 +691,7 @@ class ExecutionQuality
         for ($week = $from->startOfWeek(CarbonImmutable::MONDAY); $week->lessThanOrEqualTo($to); $week = $week->addWeek()) {
             $rs = $byWeek[$week->toDateString()] ?? [];
             $signals = array_values(array_unique(array_column($rs, 'log_id')));
-            $last = array_map(fn ($id) => max(array_column($bySignal[$id], 'last_ms')), $signals);
+            $last = self::lastFills(array_intersect_key($bySignal, array_flip($signals)));
             $customers = array_values(array_filter($rs, fn ($r) => $r['role'] === 'customer'));
             $out[] = [
                 'week' => $week->toDateString(),
@@ -703,7 +716,8 @@ class ExecutionQuality
     /**
      * One row per account owner: their fills against the signal and against
      * the master on the same signals, and what that gap cost them. The
-     * master first, then customers, then anyone else; each by size traded.
+     * master first, then the sub-master (its own signals: no master gap),
+     * then customers, then anyone else; each by size traded.
      */
     private function byAccount(array $records): array
     {
@@ -736,8 +750,50 @@ class ExecutionQuality
                 'cost_gap_usd' => self::usd(self::sum($withGap, 'cost_gap_usd')),
             ];
         }
-        $rank = ['master' => 0, 'customer' => 1, 'submaster' => 2, 'staff' => 3];
+        $rank = ['master' => 0, 'submaster' => 1, 'customer' => 2, 'staff' => 3];
         usort($out, fn ($a, $b) => [$rank[$a['role']] ?? 9, -$a['notional_usd']] <=> [$rank[$b['role']] ?? 9, -$b['notional_usd']]);
+
+        return $out;
+    }
+
+    /**
+     * The master, the sub-master and the customers side by side: each
+     * group's fills against the alert, its own part after arrival, how fast,
+     * and (customers) the gap to the master on the same signals. The three
+     * always come back, empty ones as zeros, so the page keeps its shape;
+     * other staff only when they traded.
+     */
+    private function groups(array $records, array $bySignal): array
+    {
+        $out = [];
+        foreach (self::GROUPS as $role) {
+            $rs = array_values(array_filter($records, fn ($r) => $r['role'] === $role));
+            if ($rs === [] && $role === 'staff') {
+                continue;
+            }
+            $signals = array_values(array_unique(array_column($rs, 'log_id')));
+            $withGap = array_values(array_filter($rs, fn ($r) => $r['gap_master_bps'] !== null));
+            foreach ($withGap as &$r) {
+                $r['cost_gap_usd'] = $r['gap_master_bps'] / 10_000 * $r['notional'];
+            }
+            unset($r);
+            $out[] = [
+                'role' => $role,
+                'accounts' => count(array_unique(array_column($rs, 'uni_id'))),
+                'signals' => count($signals),
+                'fills' => count($rs),
+                'notional_usd' => round(array_sum(array_column($rs, 'notional')), 2),
+                'first_fill_ms' => self::round0(self::median(array_column($rs, 'first_ms'))),
+                'slip_signal_bps' => self::bps(self::weighted($rs, 'slip_signal_bps')),
+                'slip_arrival_bps' => self::bps(self::weighted($rs, 'slip_arrival_bps')),
+                'cost_signal_usd' => self::usd(self::sum($rs, 'cost_signal_usd')),
+                'cost_arrival_usd' => self::usd(self::sum($rs, 'cost_arrival_usd')),
+                'fills_with_quote' => count(array_filter($rs, fn ($r) => $r['slip_arrival_bps'] !== null)),
+                'gap_master_bps' => $role === 'master' ? null : self::bps(self::weighted($withGap, 'gap_master_bps')),
+                'gap_fills' => count($withGap),
+                'cost_gap_usd' => $role === 'master' ? null : self::usd(self::sum($withGap, 'cost_gap_usd')),
+            ];
+        }
 
         return $out;
     }
@@ -775,11 +831,17 @@ class ExecutionQuality
         return $out;
     }
 
-    /** Place in line: 1st to fill, 2nd, … 6th and later together. */
+    /**
+     * Place in line: 1st to fill, 2nd, … 6th and later together, on signals
+     * two or more accounts traded (a signal traded alone has no line).
+     */
     private function byPlace(array $records): array
     {
         $places = [];
         foreach ($records as $r) {
+            if ($r['line'] < 2) {
+                continue;
+            }
             $places[min(6, (int) $r['place'])][] = $r;
         }
         ksort($places);
@@ -871,6 +933,26 @@ class ExecutionQuality
         $ask = $log->arrival_ask !== null ? (float) $log->arrival_ask : 0.0;
 
         return $bid > 0 && $ask >= $bid ? ($bid + $ask) / 2 : null;
+    }
+
+    /**
+     * When the last account in view filled, per signal two or more accounts
+     * traded. A signal one account traded alone (the sub-master's own) has
+     * no "last account", and counting it would read as a fast fan-out.
+     *
+     * @param  array<int, list<array<string, mixed>>>  $bySignal
+     * @return list<int>
+     */
+    private static function lastFills(array $bySignal): array
+    {
+        $out = [];
+        foreach ($bySignal as $rs) {
+            if ($rs !== [] && $rs[0]['line'] >= 2) {
+                $out[] = max(array_column($rs, 'last_ms'));
+            }
+        }
+
+        return $out;
     }
 
     /** Size-weighted mean of a field over the records that have it. */

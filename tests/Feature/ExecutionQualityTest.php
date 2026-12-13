@@ -63,13 +63,13 @@ class ExecutionQualityTest extends EngineTestCase
     }
 
     /** A filled signal that reached us at `$at` (seconds into the test day). */
-    private function signal(string $action, float $price, int $at, array $quote = [], array $uniIds = []): TradeLog
+    private function signal(string $action, float $price, int $at, array $quote = [], array $uniIds = [], string $feed = 'main', string $ticker = 'LTCUSDT'): TradeLog
     {
         $received = $this->day->addSeconds($at);
         $uniIds = $uniIds ?: [$this->master, $this->customer, $this->demoUser];
 
         return TradeLog::create([
-            'exchange' => 'binance', 'feed' => 'main', 'action' => $action, 'ticker' => 'LTCUSDT',
+            'exchange' => 'binance', 'feed' => $feed, 'action' => $action, 'ticker' => $ticker,
             'success' => true, 'price' => $price, 'category' => 'signal',
             'target_count' => count($uniIds), 'filled' => count($uniIds), 'failed' => 0, 'skipped' => 0,
             'details' => array_map(fn ($u) => ['uni_id' => $u, 'status' => 'filled', 'account' => 'acct'], $uniIds),
@@ -353,12 +353,108 @@ class ExecutionQualityTest extends EngineTestCase
                 && str_contains($lines, 'Where it came from (measured on 2 of 4 fills):')
                 && str_contains($lines, '• before the alert reached us: 0.03% worse · $0.12 lost')
                 && str_contains($lines, '• our own part, after it arrived: 0.05% worse · $0.20 lost')
-                && str_contains($lines, 'Customers vs the master: about the same')
+                // Master (6 × 200.12 + 4.950 × 201.90) / 402.02 = 5.47 bp,
+                // $0.12 + $0.10; Alice 5.48 bp, $0.20 + $0.02, and next to
+                // nothing against the master. No sub-master fills: no line.
+                && str_contains($lines, "By group, vs the alert:\n• Master: 0.05% worse · \$0.22 lost\n• Customers: 0.05% worse · \$0.22 lost; about the same as the master")
+                && ! str_contains($lines, 'Sub-master')
                 && str_contains($lines, 'Costliest coin: LTC, $0.44 (0.05% worse)')
-                // Nothing the day before, so no comparison line.
+                // Nothing the day before, so no comparison line, and no
+                // usual weeks to judge it by.
                 && ! str_contains($lines, 'The week before')
+                && ! str_contains($lines, 'usual')
+                && ! str_contains($lines, 'normal week')
                 && str_contains($r['link'], "/admin/execution?date=custom&from={$day}&to={$day}");
         });
+    }
+
+    public function test_the_sub_master_counts_as_its_own_group_and_never_stands_in_a_line(): void
+    {
+        $this->twoSignals();
+        $sub = $this->makeUser(['type' => 'submaster', 'name' => 'Sub']);
+        $subKey = 'skey-'.$sub;
+        $this->makeAccount($sub, ['api_key' => $subKey]);
+        // Its own signal, traded by it alone: a short at 10.00 filled at
+        // 9.99 = 10 bp worse (a sale got less), 90 ms after arrival.
+        $this->signal('SELL', 10.00, 39_600, [], [$sub], 'submaster', 'DEXEUSDT');
+        $this->fill($sub, $subKey, 'SELL', 9.99, 10, 39_600, 90, 'DEXEUSDT');
+
+        $body = $this->report();
+        $this->assertSame('all', $body['filters']['feed']);
+        $this->assertSame(3, $body['summary']['signals']);
+        $this->assertSame(5, $body['summary']['fills']);
+        // First fills 90, 100, 150, 220, 300 → 150.
+        $this->assertSame(150, $body['summary']['first_fill_ms']);
+        // The last account: only the two signals several accounts traded
+        // (300, 220 → 260), never the sub-master's 90 on its own.
+        $this->assertSame(260, $body['summary']['last_fill_ms']);
+
+        $groups = collect($body['groups'])->keyBy('role');
+        $this->assertSame(['master', 'submaster', 'customer'], array_column($body['groups'], 'role'));
+        $this->assertSame(2, $groups['master']['fills']);
+        $this->assertNull($groups['master']['gap_master_bps']);
+        $this->assertSame(1, $groups['submaster']['fills']);
+        $this->assertSame(1, $groups['submaster']['accounts']);
+        $this->assertEqualsWithDelta(10.0, $groups['submaster']['slip_signal_bps'], 0.01);
+        $this->assertEqualsWithDelta(0.10, $groups['submaster']['cost_signal_usd'], 0.001);   // 10 bp on 99.90
+        $this->assertNull($groups['submaster']['gap_master_bps']);
+        $this->assertSame(2, $groups['customer']['fills']);
+        $this->assertEqualsWithDelta(5.48, $groups['customer']['slip_signal_bps'], 0.01);
+        $this->assertEqualsWithDelta(0.0, $groups['customer']['gap_master_bps'], 0.01);
+
+        // Master, then the sub-master, then customers.
+        $this->assertSame(['master', 'submaster', 'customer'], array_column($body['by_account'], 'role'));
+        // Place in line: the same two places as without the sub-master.
+        $places = collect($body['by_place'])->keyBy('place');
+        $this->assertSame(2, $places[1]['fills']);
+        $this->assertSame(2, $places[2]['fills']);
+
+        // The other views: the main feed alone, the sub-master alone.
+        $main = $this->report(['feed' => 'main']);
+        $this->assertSame(4, $main['summary']['fills']);
+        $this->assertSame(0, collect($main['groups'])->firstWhere('role', 'submaster')['fills']);
+        $this->assertSame(1, $this->report(['feed' => 'submaster'])['summary']['fills']);
+        $only = $this->report(['scope' => 'submaster']);
+        $this->assertSame(1, $only['summary']['fills']);
+        $this->assertNull($only['summary']['last_fill_ms']);
+        $this->assertSame([], $only['by_place']);
+    }
+
+    public function test_a_week_clearly_worse_or_slower_than_usual_is_flagged(): void
+    {
+        $week = fn (?float $bps, ?int $ms, int $fills = 100) => ['summary' => [
+            'signals' => 10, 'fills' => $fills, 'notional_usd' => 1000.0, 'first_fill_ms' => $ms,
+            'last_fill_ms' => null, 'slip_signal_bps' => $bps, 'cost_signal_usd' => null, 'customers_gap_bps' => null,
+        ]];
+        $usual = $week(5.0, 200);
+
+        // 9 bp against 5: 4 more and 1.8 times. 250 ms against 200: only 50 more.
+        $v = ExecutionWeeklyNote::verdict($week(9.0, 250), $usual);
+        $this->assertSame(['⚠️ Worse than usual: 0.09% worse than the alert, against 0.05% worse in the 4 weeks before'], $v['flags']);
+        $this->assertNull($v['normal']);
+
+        // 400 ms against 200: 200 more and twice as slow.
+        $v = ExecutionWeeklyNote::verdict($week(6.0, 400), $usual);
+        $this->assertSame(['⚠️ Slower than usual: a typical account filled in 0.40 s, against 0.20 s in the 4 weeks before'], $v['flags']);
+
+        // 6 bp against 5 and 210 ms: a normal week, said in one line.
+        $v = ExecutionWeeklyNote::verdict($week(6.0, 210), $usual);
+        $this->assertSame([], $v['flags']);
+        $this->assertSame('A normal week (the 4 weeks before: 0.05% worse, first fill in 0.20 s)', $v['normal']);
+
+        // Tiny figures never alarm: 1 → 3.5 bp is 3.5 times but only 2.5 more.
+        $this->assertSame([], ExecutionWeeklyNote::verdict($week(3.5, 200), $week(1.0, 200))['flags']);
+        // Better than the alert usually, 3 bp worse now: flagged.
+        $this->assertCount(1, ExecutionWeeklyNote::verdict($week(2.0, 200), $week(-1.0, 200))['flags']);
+        // Too few fills to know what usual is: no verdict either way.
+        $this->assertSame(['flags' => [], 'normal' => null], ExecutionWeeklyNote::verdict($week(50.0, 900), $week(5.0, 200, 19)));
+        $this->assertSame(['flags' => [], 'normal' => null], ExecutionWeeklyNote::verdict($week(50.0, 900), null));
+
+        // The flag leads the message.
+        $now = $week(9.0, 250) + ['filters' => ['from' => '2026-12-07', 'to' => '2026-12-13'], 'groups' => [], 'by_coin' => []];
+        $message = ExecutionWeeklyNote::message($now, null, 'https://example.test', $usual);
+        $this->assertTrue($message['flagged']);
+        $this->assertStringStartsWith('⚠️ Worse than usual', $message['lines'][0]);
     }
 
     public function test_a_quiet_week_sends_nothing(): void
@@ -396,6 +492,9 @@ class ExecutionQualityTest extends EngineTestCase
             ExecutionQuality::filters(['to' => '2030-01-01'])['to'],
         );
         $this->assertSame('all', $f['scope']);
+        // Every real-money feed unless one is picked; the test feed never.
+        $this->assertSame('all', $f['feed']);
+        $this->assertSame('all', ExecutionQuality::filters(['feed' => 'test'])['feed']);
         $this->assertSame('LTCUSDT', $f['coin']);
 
         $f = ExecutionQuality::filters(['from' => '2026-10-01', 'to' => '2026-11-01']);
