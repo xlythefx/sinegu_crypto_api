@@ -67,6 +67,17 @@ class ExecutionQuality
         [20_000, null, '$20k and up'],
     ];
 
+    /** Time to an account's first fill, ms: [from, to (exclusive, null = no top), label]. */
+    public const SPEED_BUCKETS = [
+        [0, 100, 'Under 100 ms'],
+        [100, 200, '100–200 ms'],
+        [200, 300, '200–300 ms'],
+        [300, 500, '300–500 ms'],
+        [500, 1_000, '0.5–1 s'],
+        [1_000, 2_000, '1–2 s'],
+        [2_000, null, '2 s and more'],
+    ];
+
     public const SCOPES = ['all', 'master', 'customers'];
 
     public const FEEDS = ['main', 'submaster', 'all'];
@@ -147,7 +158,7 @@ class ExecutionQuality
     {
         $f = self::filters($input);
 
-        return Cache::remember('execution-quality:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
+        return Cache::remember('execution-quality:v2:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
     }
 
     /**
@@ -241,10 +252,14 @@ class ExecutionQuality
                 'first_day' => self::FIRST_DAY,
             ],
             'summary' => $this->summary($records, $bySignal, $measured),
+            'split' => $this->split($records),
+            'speed_buckets' => $this->speedBuckets($records),
             'daily' => $this->daily($records, $bySignal, $measured),
+            'weekly' => $this->weekly($records, $bySignal, $f),
             'by_coin' => $this->byCoin($records, $bySignal, $measured),
             'by_place' => $this->byPlace($records),
             'by_size' => $this->bySize($records),
+            'by_account' => $this->byAccount($records),
             'worst' => $this->worst($records),
         ];
     }
@@ -529,11 +544,24 @@ class ExecutionQuality
     {
         $customers = array_values(array_filter($records, fn ($r) => $r['role'] === 'customer'));
         $lastPerSignal = array_map(fn ($rs) => max(array_column($rs, 'last_ms')), $bySignal);
+        // When the orders LEFT (the engine's own times, since 13 Dec 2026):
+        // per signal the first and the last account's, then the typical signal.
+        $firstOrder = [];
+        $lastOrder = [];
+        foreach ($bySignal as $rs) {
+            $times = self::present(array_column($rs, 'order_ms'));
+            if ($times !== []) {
+                $firstOrder[] = min($times);
+                $lastOrder[] = max($times);
+            }
+        }
 
         return [
             'signals' => count($bySignal),
             'fills' => count($records),
             'notional_usd' => round(array_sum(array_column($records, 'notional')), 2),
+            'first_order_ms' => self::round0(self::median($firstOrder)),
+            'last_order_ms' => self::round0(self::median($lastOrder)),
             'first_fill_ms' => self::round0(self::median(array_column($records, 'first_ms'))),
             'first_fill_p90_ms' => self::round0(self::percentile(array_column($records, 'first_ms'), 90)),
             'last_fill_ms' => self::round0(self::median(array_values($lastPerSignal))),
@@ -577,6 +605,139 @@ class ExecutionQuality
                 'cost_signal_usd' => self::usd(self::sum($rs, 'cost_signal_usd')),
             ];
         }
+
+        return $out;
+    }
+
+    /**
+     * Where the price difference comes from, on the fills that have BOTH
+     * yardsticks (a quote on arrival, so signals from 13 Dec 2026 on):
+     * `before` = the market had already moved between the alert and its
+     * arrival (TradingView's part), `ours` = arrival to our fill. Per fill
+     * before = vs-signal − vs-arrival, so the two parts add up to the total
+     * exactly (size-weighted means and dollar sums are both linear).
+     */
+    private function split(array $records): array
+    {
+        $rs = array_values(array_filter(
+            $records,
+            fn ($r) => $r['slip_signal_bps'] !== null && $r['slip_arrival_bps'] !== null,
+        ));
+        foreach ($rs as &$r) {
+            $r['before_bps'] = $r['slip_signal_bps'] - $r['slip_arrival_bps'];
+            $r['cost_before_usd'] = $r['before_bps'] / 10_000 * $r['notional'];
+        }
+        unset($r);
+
+        return [
+            'signals' => count(array_unique(array_column($rs, 'log_id'))),
+            'fills' => count($rs),
+            'notional_usd' => round(array_sum(array_column($rs, 'notional')), 2),
+            'total_bps' => self::bps(self::weighted($rs, 'slip_signal_bps')),
+            'before_bps' => self::bps(self::weighted($rs, 'before_bps')),
+            'ours_bps' => self::bps(self::weighted($rs, 'slip_arrival_bps')),
+            'total_usd' => self::usd(self::sum($rs, 'cost_signal_usd')),
+            'before_usd' => self::usd(self::sum($rs, 'cost_before_usd')),
+            'ours_usd' => self::usd(self::sum($rs, 'cost_arrival_usd')),
+        ];
+    }
+
+    /** How many fills landed in each time band after the signal reached us. */
+    private function speedBuckets(array $records): array
+    {
+        $out = [];
+        foreach (self::SPEED_BUCKETS as [$lo, $hi, $label]) {
+            $out[] = [
+                'label' => $label,
+                'from_ms' => $lo,
+                'to_ms' => $hi,
+                'fills' => count(array_filter(
+                    $records,
+                    fn ($r) => $r['first_ms'] >= $lo && ($hi === null || $r['first_ms'] < $hi),
+                )),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Monday-to-Sunday UTC weeks across the whole window, quiet weeks
+     * included (no fills = nulls), each clipped to the window's ends.
+     */
+    private function weekly(array $records, array $bySignal, array $f): array
+    {
+        $byWeek = [];
+        foreach ($records as $r) {
+            $monday = CarbonImmutable::parse($r['day'], 'UTC')->startOfWeek(CarbonImmutable::MONDAY)->toDateString();
+            $byWeek[$monday][] = $r;
+        }
+        $from = CarbonImmutable::parse($f['from'], 'UTC');
+        $to = CarbonImmutable::parse($f['to'], 'UTC');
+        $out = [];
+        for ($week = $from->startOfWeek(CarbonImmutable::MONDAY); $week->lessThanOrEqualTo($to); $week = $week->addWeek()) {
+            $rs = $byWeek[$week->toDateString()] ?? [];
+            $signals = array_values(array_unique(array_column($rs, 'log_id')));
+            $last = array_map(fn ($id) => max(array_column($bySignal[$id], 'last_ms')), $signals);
+            $customers = array_values(array_filter($rs, fn ($r) => $r['role'] === 'customer'));
+            $out[] = [
+                'week' => $week->toDateString(),
+                'from' => ($week->lessThan($from) ? $from : $week)->toDateString(),
+                'to' => ($week->addDays(6)->greaterThan($to) ? $to : $week->addDays(6))->toDateString(),
+                'signals' => count($signals),
+                'fills' => count($rs),
+                'notional_usd' => round(array_sum(array_column($rs, 'notional')), 2),
+                'first_fill_ms' => self::round0(self::median(array_column($rs, 'first_ms'))),
+                'last_fill_ms' => self::round0(self::median($last)),
+                'slip_signal_bps' => self::bps(self::weighted($rs, 'slip_signal_bps')),
+                'slip_arrival_bps' => self::bps(self::weighted($rs, 'slip_arrival_bps')),
+                'customers_gap_bps' => self::bps(self::weighted($customers, 'gap_master_bps')),
+                'cost_signal_usd' => self::usd(self::sum($rs, 'cost_signal_usd')),
+                'cost_arrival_usd' => self::usd(self::sum($rs, 'cost_arrival_usd')),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * One row per account owner: their fills against the signal and against
+     * the master on the same signals, and what that gap cost them. The
+     * master first, then customers, then anyone else; each by size traded.
+     */
+    private function byAccount(array $records): array
+    {
+        $people = [];
+        foreach ($records as $r) {
+            $people[$r['uni_id']][] = $r;
+        }
+        $out = [];
+        foreach ($people as $uni => $rs) {
+            $withGap = array_values(array_filter($rs, fn ($r) => $r['gap_master_bps'] !== null));
+            foreach ($withGap as &$r) {
+                $r['cost_gap_usd'] = $r['gap_master_bps'] / 10_000 * $r['notional'];
+            }
+            unset($r);
+            $out[] = [
+                'uni_id' => (string) $uni,
+                'name' => $rs[0]['name'],
+                'role' => $rs[0]['role'],
+                'exchanges' => array_values(array_unique(array_column($rs, 'exchange'))),
+                'signals' => count(array_unique(array_column($rs, 'log_id'))),
+                'fills' => count($rs),
+                'notional_usd' => round(array_sum(array_column($rs, 'notional')), 2),
+                'first_fill_ms' => self::round0(self::median(array_column($rs, 'first_ms'))),
+                'place' => round((float) self::median(array_column($rs, 'place')), 1),
+                'slip_signal_bps' => self::bps(self::weighted($rs, 'slip_signal_bps')),
+                'slip_arrival_bps' => self::bps(self::weighted($rs, 'slip_arrival_bps')),
+                'gap_master_bps' => self::bps(self::weighted($withGap, 'gap_master_bps')),
+                'gap_fills' => count($withGap),
+                'cost_signal_usd' => self::usd(self::sum($rs, 'cost_signal_usd')),
+                'cost_gap_usd' => self::usd(self::sum($withGap, 'cost_gap_usd')),
+            ];
+        }
+        $rank = ['master' => 0, 'customer' => 1, 'submaster' => 2, 'staff' => 3];
+        usort($out, fn ($a, $b) => [$rank[$a['role']] ?? 9, -$a['notional_usd']] <=> [$rank[$b['role']] ?? 9, -$b['notional_usd']]);
 
         return $out;
     }

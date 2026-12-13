@@ -4,9 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\TradeLog;
 use App\Models\UserCredential;
+use App\Console\Commands\ExecutionWeeklyNote;
 use App\Services\Admin\ExecutionQuality;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 /**
  * Admin → Execution quality (2026-12-13): order speed and slippage, measured
@@ -256,6 +259,118 @@ class ExecutionQualityTest extends EngineTestCase
         $this->getJson("/api/admin/trade-logs/{$buy->id}", $this->headers())
             ->assertOk()
             ->assertJsonPath('log.execution.fills', 2);
+    }
+
+    public function test_the_price_split_weeks_accounts_and_speed_bands(): void
+    {
+        [$buy] = $this->twoSignals();
+        // The engine's own order times, on the buy only.
+        $buy->details = [
+            ['uni_id' => $this->master, 'status' => 'filled', 'account' => 'acct', 'order_ms' => 40],
+            ['uni_id' => $this->customer, 'status' => 'filled', 'account' => 'acct', 'order_ms' => 95],
+            ['uni_id' => $this->demoUser, 'status' => 'filled', 'account' => 'acct', 'order_ms' => 60],
+        ];
+        $buy->save();
+        $body = $this->report();
+
+        $this->assertSame(40, $body['summary']['first_order_ms']);
+        $this->assertSame(95, $body['summary']['last_order_ms']);
+
+        // The split covers the buy only (the exit had no quote): master
+        // 100.06 and customer 100.10 against the signal's 100.00 = 6 and 10 bp,
+        // weighted by 200.12 / 200.20 = 8.000 bp in all. Against the mid
+        // 100.03: 2.999 and 6.998 bp = 4.999 bp ours, so 3.001 bp before.
+        $split = $body['split'];
+        $this->assertSame(1, $split['signals']);
+        $this->assertSame(2, $split['fills']);
+        $this->assertEqualsWithDelta(8.00, $split['total_bps'], 0.01);
+        $this->assertEqualsWithDelta(5.00, $split['ours_bps'], 0.01);
+        $this->assertEqualsWithDelta(3.00, $split['before_bps'], 0.01);
+        // Dollars: 0.120072 + 0.2002 = 0.32 in all; 0.060018 + 0.140098 = 0.20
+        // ours; the rest, 0.12, before it reached us.
+        $this->assertEqualsWithDelta(0.32, $split['total_usd'], 0.001);
+        $this->assertEqualsWithDelta(0.20, $split['ours_usd'], 0.001);
+        $this->assertEqualsWithDelta(0.12, $split['before_usd'], 0.001);
+
+        // First fills 150, 300, 100, 220 ms.
+        $bands = collect($body['speed_buckets'])->pluck('fills', 'label');
+        $this->assertSame(0, $bands['Under 100 ms']);
+        $this->assertSame(2, $bands['100–200 ms']);
+        $this->assertSame(1, $bands['200–300 ms']);
+        $this->assertSame(1, $bands['300–500 ms']);
+        $this->assertSame(4, $bands->sum());
+
+        // One day in the window = one week, clipped to that day.
+        $this->assertCount(1, $body['weekly']);
+        $week = $body['weekly'][0];
+        $this->assertSame($this->day->startOfWeek(CarbonImmutable::MONDAY)->toDateString(), $week['week']);
+        $this->assertSame($this->day->toDateString(), $week['from']);
+        $this->assertSame($this->day->toDateString(), $week['to']);
+        $this->assertSame(4, $week['fills']);
+        $this->assertEqualsWithDelta(0.44, $week['cost_signal_usd'], 0.001);
+
+        // The master first, then the customer; the demo account never.
+        $accounts = $body['by_account'];
+        $this->assertCount(2, $accounts);
+        $this->assertSame('Master', $accounts[0]['name']);
+        $this->assertSame('master', $accounts[0]['role']);
+        $this->assertNull($accounts[0]['gap_master_bps']);
+        $this->assertEquals(1.0, $accounts[0]['place']);
+        $alice = $accounts[1];
+        $this->assertSame('Alice', $alice['name']);
+        $this->assertSame(2, $alice['gap_fills']);
+        $this->assertEquals(2.0, $alice['place']);
+        // (10 × 200.20 + 0.990099 × 201.98) / 402.18 = 5.475 bp.
+        $this->assertEqualsWithDelta(5.48, $alice['slip_signal_bps'], 0.01);
+        // +3.998 bp on 200.20 and −3.962 bp on 201.98: next to nothing.
+        $this->assertEqualsWithDelta(0.0, $alice['gap_master_bps'], 0.01);
+        $this->assertEqualsWithDelta(0.0, $alice['cost_gap_usd'], 0.001);
+    }
+
+    public function test_the_weekly_note_goes_to_the_admin_group_in_plain_words(): void
+    {
+        $this->twoSignals();
+        config([
+            'services.engine.targets.local' => 'http://engine.test',
+            'services.engine.admin_secret' => 'engine-admin-token',
+        ]);
+        Http::fake(['http://engine.test/*' => Http::response(['success' => true], 200)]);
+        $day = $this->day->toDateString();
+
+        $this->artisan('execution:weekly-note', ['--from' => $day, '--to' => $day])->assertSuccessful();
+
+        Http::assertSent(function (HttpRequest $r) use ($day) {
+            if (! str_ends_with($r->url(), '/admin/team-report')) {
+                return false;
+            }
+            $lines = implode("\n", $r['lines']);
+
+            return str_starts_with($r['title'], 'Order speed and price — ')
+                && str_contains($lines, '2 signals · 4 fills · $804 traded')
+                && str_contains($lines, 'Speed: the first account filled in 0.')
+                // 5.47 bp = 0.05 %, $0.44 (worked out in the slippage test).
+                && str_contains($lines, 'Price vs the alert: 0.05% worse · $0.44 lost')
+                && str_contains($lines, 'Where it came from (measured on 2 of 4 fills):')
+                && str_contains($lines, '• before the alert reached us: 0.03% worse · $0.12 lost')
+                && str_contains($lines, '• our own part, after it arrived: 0.05% worse · $0.20 lost')
+                && str_contains($lines, 'Customers vs the master: about the same')
+                && str_contains($lines, 'Costliest coin: LTC, $0.44 (0.05% worse)')
+                // Nothing the day before, so no comparison line.
+                && ! str_contains($lines, 'The week before')
+                && str_contains($r['link'], "/admin/execution?date=custom&from={$day}&to={$day}");
+        });
+    }
+
+    public function test_a_quiet_week_sends_nothing(): void
+    {
+        Http::fake();
+        $day = $this->day->toDateString();
+        $this->artisan('execution:weekly-note', ['--from' => $day, '--to' => $day])->assertSuccessful();
+        Http::assertNothingSent();
+
+        $this->assertSame('0.15% worse', ExecutionWeeklyNote::pct(15.2));
+        $this->assertSame('0.02% better', ExecutionWeeklyNote::pct(-2.0));
+        $this->assertSame('about the same', ExecutionWeeklyNote::pct(0.3));
     }
 
     public function test_full_admins_only(): void

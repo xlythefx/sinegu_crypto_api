@@ -133,6 +133,13 @@ Schedule::command('creatives:agent-prune')->dailyAt('01:20');
 // doing worse). Odd minute, off the :00 / :15 / :30 / :45 signal slots.
 Schedule::command('insights:vs-master-weekly')->mondays()->at('09:13')->timezone('Asia/Manila')->withoutOverlapping(30);
 
+// Order speed and price, weekly (2026-12-13): Mondays 09:19 Manila, the admin
+// Telegram group gets last week's (Mon–Sun UTC) time to fill and price
+// against the alert, in % and dollars, with the part that happened before
+// the alert reached us (ExecutionQuality, the Execution quality page's own
+// figures). Odd minute, off the signal slots and the vs-master note.
+Schedule::command('execution:weekly-note')->mondays()->at('09:19')->timezone('Asia/Manila')->withoutOverlapping(30);
+
 // The visitor counter keeps full IP addresses for 90 days (owner, 2026-10-28;
 // the Privacy Policy says so). After that the IP and User-Agent are removed
 // from the row and the counts stay.
