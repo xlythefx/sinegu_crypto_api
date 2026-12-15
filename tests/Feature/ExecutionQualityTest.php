@@ -203,6 +203,41 @@ class ExecutionQualityTest extends EngineTestCase
         $this->assertEqualsWithDelta(4.00, $worst['gap_master_bps'], 0.01);
     }
 
+    public function test_every_fill_is_listed_for_the_charts_oldest_first(): void
+    {
+        [$buy, $exit] = $this->twoSignals();
+        $fills = $this->report()['fills'];
+
+        // Master + customer on two signals; the demo account, the wrong side,
+        // the late fill and the other coin never.
+        $this->assertCount(4, $fills);
+        $this->assertSame([$buy->id, $buy->id, $exit->id, $exit->id], array_column($fills, 'trade_log_id'));
+        $this->assertSame(['master', 'customer', 'master', 'customer'], array_column($fills, 'role'));
+
+        $first = $fills[0];
+        // 10:00 UTC on the test day, in UTC hour and ISO weekday.
+        $this->assertSame(10, $first['hour']);
+        $this->assertSame((int) $this->day->format('N'), $first['weekday']);
+        $this->assertSame($this->day->toDateString(), $first['day']);
+        $this->assertSame(1, $first['place']);
+        $this->assertSame(2, $first['line']);   // two accounts on the line
+        $this->assertSame(150, $first['first_fill_ms']);
+        $this->assertEqualsWithDelta(200.12, $first['notional_usd'], 0.001);
+        $this->assertEqualsWithDelta(6.00, $first['slip_signal_bps'], 0.01);
+        $this->assertEqualsWithDelta(3.00, $first['slip_arrival_bps'], 0.01);
+        $this->assertNull($first['gap_master_bps']);   // the master is the yardstick
+
+        // The customer's buy: 10 bp on 200.20, 4 bp worse than the master.
+        $this->assertEqualsWithDelta(0.20, $fills[1]['cost_signal_usd'], 0.001);
+        $this->assertEqualsWithDelta(4.00, $fills[1]['gap_master_bps'], 0.01);
+        $this->assertSame('Alice', $fills[1]['account']);
+        // The exit had no quote: nothing on arrival.
+        $this->assertNull($fills[3]['slip_arrival_bps']);
+
+        // A scope narrows the list like every other figure.
+        $this->assertSame(['customer', 'customer'], array_column($this->report(['scope' => 'customers'])['fills'], 'role'));
+    }
+
     public function test_scopes_narrow_what_is_shown_but_the_master_stays_the_yardstick(): void
     {
         $this->twoSignals();

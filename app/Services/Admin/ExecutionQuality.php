@@ -167,7 +167,7 @@ class ExecutionQuality
     {
         $f = self::filters($input);
 
-        return Cache::remember('execution-quality:v3:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
+        return Cache::remember('execution-quality:v4:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
     }
 
     /**
@@ -272,6 +272,7 @@ class ExecutionQuality
             'by_size' => $this->bySize($records),
             'by_account' => $this->byAccount($records),
             'worst' => $this->worst($records),
+            'fills' => $this->fills($records),
         ];
     }
 
@@ -883,6 +884,47 @@ class ExecutionQuality
                 'customers_gap_bps' => self::bps(self::weighted($customers, 'gap_master_bps')),
             ];
         }
+
+        return $out;
+    }
+
+    /**
+     * Every (signal, account) fill in view, oldest first, compact (2026-12-15):
+     * the page's Speed vs price, Heatmap, Forecast and Every fill tabs work
+     * them out in the browser, so switching tabs never reloads. `hour` and
+     * `weekday` (1 = Monday) are UTC, decided here so no browser clock can
+     * move a fill to another cell. Same figures as `worst`, every fill.
+     */
+    private function fills(array $records): array
+    {
+        $out = array_map(function ($r) {
+            $at = CarbonImmutable::parse($r['at'])->utc();
+
+            return [
+                'trade_log_id' => $r['log_id'],
+                'at' => $r['at'],
+                'day' => $r['day'],
+                'hour' => (int) $at->format('G'),
+                'weekday' => (int) $at->format('N'),
+                'exchange' => $r['exchange'],
+                'coin' => $r['coin'],
+                'action' => $r['action'],
+                'account' => $r['name'],
+                'uni_id' => $r['uni_id'],
+                'role' => $r['role'],
+                'place' => $r['place'],
+                'line' => $r['line'],
+                'notional_usd' => round($r['notional'], 2),
+                'price' => $r['vwap'],
+                'first_fill_ms' => self::round0($r['first_ms']),
+                'slip_signal_bps' => self::bps($r['slip_signal_bps']),
+                'slip_arrival_bps' => self::bps($r['slip_arrival_bps']),
+                'gap_master_bps' => self::bps($r['gap_master_bps']),
+                'cost_signal_usd' => self::usd($r['cost_signal_usd']),
+                'cost_arrival_usd' => self::usd($r['cost_arrival_usd']),
+            ];
+        }, $records);
+        usort($out, fn ($a, $b) => [$a['at'], $a['place'] ?? 0] <=> [$b['at'], $b['place'] ?? 0]);
 
         return $out;
     }
