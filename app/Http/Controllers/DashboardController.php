@@ -166,7 +166,7 @@ class DashboardController extends Controller
     }
 
     /**
-     * GET /api/dashboard/daily-pnl?exchange=
+     * GET /api/dashboard/daily-pnl?exchange=&coins=
      * The authenticated user's closed-trade P&L grouped by calendar day, each
      * day carrying its individual trades — feeds the dashboard P&L calendar
      * (grid coloring + the per-day trades modal).
@@ -181,7 +181,8 @@ class DashboardController extends Controller
         return response()->json([
             'success' => true,
             'exchange' => $exchange,
-            'days' => $this->stats->dailyPnlDays($request->user()->uni_id, $exchange),
+            'coins' => UserStatsService::coinKeys($this->coins($request)),
+            'days' => $this->stats->dailyPnlDays($request->user()->uni_id, $exchange, $this->coins($request)),
         ]);
     }
 
@@ -261,10 +262,11 @@ class DashboardController extends Controller
     }
 
     /**
-     * GET /api/dashboard/summary?exchange=
+     * GET /api/dashboard/summary?exchange=&coins=
      * Everything the trading dashboard renders, computed from the connected
      * accounts' `{exchange}_*` tables — every exchange pooled, or the one the
-     * top-bar filter names.
+     * top-bar filter names. `coins` narrows every trade figure to those coins
+     * (the floating coin filter); the balance, HWM and invoices stay whole.
      */
     public function summary(Request $request): JsonResponse
     {
@@ -275,7 +277,24 @@ class DashboardController extends Controller
 
         return response()->json([
             'success' => true,
-            'summary' => $this->stats->summary($request->user()->uni_id, $exchange),
+            'summary' => $this->stats->summary($request->user()->uni_id, $exchange, null, $this->coins($request)),
         ]);
+    }
+
+    /**
+     * The dashboard's coin filter: `coins=LTCUSDT,RENDER_USDT` or
+     * `coins[]=…`. Absent or empty = every coin. Keys are normalised by
+     * UserStatsService::coinKeys (LTC_USDT = LTCUSDT).
+     *
+     * @return list<mixed>
+     */
+    private function coins(Request $request): array
+    {
+        $raw = $request->query('coins');
+        if (is_string($raw)) {
+            return explode(',', $raw);
+        }
+
+        return is_array($raw) ? array_values($raw) : [];
     }
 }

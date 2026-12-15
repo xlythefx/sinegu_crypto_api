@@ -374,7 +374,7 @@ class UserStatsService
      * figure to that venue's accounts and tables alone. The payload names the
      * scope it was computed for (`exchange`, `exchanges`, `accounts`).
      */
-    public function summary(string $uniId, ?string $exchange = null, ?Collection $accounts = null): array
+    public function summary(string $uniId, ?string $exchange = null, ?Collection $accounts = null, array $coins = []): array
     {
         $exchanges = self::exchanges($exchange);
         $accounts ??= $this->displayAccounts($uniId, $exchange);
@@ -386,7 +386,21 @@ class UserStatsService
         // Scoped by the same accounts that produced $equity above, not by
         // uni_id — see displayApiKeys(). A caller passing its own $accounts
         // gets its trades narrowed to that same list.
-        $past = self::withFeeBasis($this->pastPositions($accounts));
+        $everyTrade = self::withFeeBasis($this->pastPositions($accounts));
+
+        // The coin filter (dashboard's floating panel, 2026-12-15): every
+        // trade-derived figure below reads the picked coins only; the money
+        // (balance, deposits, HWM, invoices) stays the whole account's, and
+        // the days' % still walk every trade (ReturnCalculator $keep).
+        $coins = self::coinKeys($coins);
+        $keep = self::coinFilter($coins);
+        $openRows = $this->openPositions($accounts, ['api_key', 'symbol', 'unrealized_profit']);
+        $coinList = self::coinList($everyTrade, $openRows);
+        $past = $keep === null ? $everyTrade : $everyTrade->filter($keep)->values();
+        if ($keep !== null) {
+            // Open P&L on the picked coins only, from the open positions.
+            $unrealized = (float) $openRows->filter($keep)->sum('unrealized_profit');
+        }
 
         $transactions = $this->transactions($accounts);
 
@@ -417,7 +431,11 @@ class UserStatsService
         $dailyGross = $byDay->map(fn ($rows) => round((float) $rows->sum('pnl_gross'), 2));
         $dailyFees = $byDay->map(fn ($rows) => round((float) $rows->sum('pnl_fee'), 2));
 
-        $curve = self::buildDailyEquityCurve($dailyPnl, $adjustedDeposit, $equity);
+        $curve = $keep === null
+            ? self::buildDailyEquityCurve($dailyPnl, $adjustedDeposit, $equity)
+            // Coins picked: the curve is those coins' P&L to date from $0 —
+            // a balance cannot be split per coin, so no level is invented.
+            : self::coinPnlCurve($dailyPnl);
         $cumFees = 0.0;
         foreach ($curve as $i => $point) {
             $cumFees += (float) ($dailyFees[$point['date']] ?? 0.0);
@@ -432,7 +450,7 @@ class UserStatsService
 
         // The days' % — ReturnCalculator, the one computation every % uses —
         // read by the drawdown below and by `returns`.
-        $days = ReturnCalculator::days($past, $transactions, $accounts);
+        $days = ReturnCalculator::days($everyTrade, $transactions, $accounts, $keep);
 
         // Max drawdown on the same curve Total Return draws: the deepest fall
         // of the days' % added, in percentage points (2026-12-01; it was a
@@ -588,7 +606,111 @@ class UserStatsService
             // {daily, weekly, monthly, all} => {pct, pct_gross}: the % every
             // figure above is shown with — never a dollar over deposits.
             'returns' => $returns,
+            // The coins picked (keys, [] = every coin) and every coin the
+            // account has traded or holds, for the dashboard's coin filter —
+            // never narrowed by the pick, or picking one would hide the rest.
+            'coins' => $coins,
+            'coin_list' => $coinList,
         ];
+    }
+
+    /**
+     * One name for one market across venues (LTCUSDT = LTC_USDT), the key
+     * the dashboard's coin filter sends. Same rule as
+     * {@see \App\Http\Controllers\PublicStatsController::symbolKey}.
+     */
+    public static function coinKey(?string $symbol): string
+    {
+        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) $symbol));
+    }
+
+    /** @param  array<mixed>  $raw  @return list<string> distinct, non-empty, at most 50 */
+    public static function coinKeys(array $raw): array
+    {
+        $out = [];
+        foreach ($raw as $v) {
+            $k = is_string($v) ? self::coinKey($v) : '';
+            if ($k !== '' && strlen($k) <= 30) {
+                $out[$k] = true;
+            }
+        }
+
+        return array_slice(array_keys($out), 0, 50);
+    }
+
+    /** A row filter for the picked coins; null = no filter. */
+    public static function coinFilter(array $coins): ?callable
+    {
+        if ($coins === []) {
+            return null;
+        }
+        $set = array_flip($coins);
+
+        return fn ($row) => isset($set[self::coinKey($row->symbol ?? '')]);
+    }
+
+    /**
+     * Every coin in view, for the filter: closed trades (count + P&L both
+     * ways) and coins only held open so far. Most traded first.
+     *
+     * @return list<array{key: string, symbol: string, trades: int, pnl: float, pnl_gross: float, open: bool}>
+     */
+    public static function coinList(Collection $trades, Collection $openRows): array
+    {
+        $list = [];
+        foreach ($trades as $t) {
+            $k = self::coinKey($t->symbol ?? '');
+            if ($k === '') {
+                continue;
+            }
+            $list[$k] ??= ['key' => $k, 'symbol' => (string) $t->symbol, 'trades' => 0, 'pnl' => 0.0, 'pnl_gross' => 0.0, 'open' => false];
+            $list[$k]['trades']++;
+            $list[$k]['pnl'] += (float) ($t->pnl_net ?? 0.0);
+            $list[$k]['pnl_gross'] += (float) ($t->pnl_gross ?? 0.0);
+        }
+        foreach ($openRows as $r) {
+            $k = self::coinKey($r->symbol ?? '');
+            if ($k === '') {
+                continue;
+            }
+            $list[$k] ??= ['key' => $k, 'symbol' => (string) $r->symbol, 'trades' => 0, 'pnl' => 0.0, 'pnl_gross' => 0.0, 'open' => false];
+            $list[$k]['open'] = true;
+        }
+        foreach ($list as $k => $c) {
+            $list[$k]['pnl'] = round($c['pnl'], 2);
+            $list[$k]['pnl_gross'] = round($c['pnl_gross'], 2);
+        }
+        $list = array_values($list);
+        usort($list, fn ($a, $b) => [$b['trades'], $a['key']] <=> [$a['trades'], $b['key']]);
+
+        return $list;
+    }
+
+    /**
+     * The picked coins' after-fees P&L to date, one point per trading day,
+     * from a $0 point the day before the first close.
+     *
+     * @param  Collection<string, float>  $dailyPnl  date => that day's P&L, ascending
+     */
+    public static function coinPnlCurve(Collection $dailyPnl): array
+    {
+        $curve = [];
+        $running = 0.0;
+        foreach ($dailyPnl as $date => $pnl) {
+            if ($curve === []) {
+                $at = Carbon::parse($date)->subDay()->endOfDay();
+                $curve[] = ['date' => $at->toDateString(), 'at' => $at->toIso8601String(), 'equity' => 0.0];
+            }
+            $running += (float) $pnl;
+            $at = Carbon::parse($date)->endOfDay();
+            $curve[] = ['date' => $at->toDateString(), 'at' => $at->toIso8601String(), 'equity' => round($running, 2)];
+        }
+        if ($curve === []) {
+            $now = Carbon::now();
+            $curve[] = ['date' => $now->toDateString(), 'at' => $now->toIso8601String(), 'equity' => 0.0];
+        }
+
+        return $curve;
     }
 
     /**
@@ -638,11 +760,16 @@ class UserStatsService
      * individual trades — the days map behind every per-user P&L calendar
      * (user dashboard, admin master card and admin user detail).
      */
-    public function dailyPnlDays(string $uniId, ?string $exchange = null): array
+    public function dailyPnlDays(string $uniId, ?string $exchange = null, array $coins = []): array
     {
         $accounts = $this->displayAccounts($uniId, $exchange);
 
-        return $this->calendarDays($accounts, $this->pastPositions($accounts, self::DAY_TRADE_COLUMNS));
+        return $this->calendarDays(
+            $accounts,
+            $this->pastPositions($accounts, self::DAY_TRADE_COLUMNS),
+            null,
+            self::coinFilter(self::coinKeys($coins)),
+        );
     }
 
     /**
@@ -653,9 +780,12 @@ class UserStatsService
      *
      * @param  array<string, string>|null  $names
      */
-    public function calendarDays(Collection $accounts, Collection $trades, ?array $names = null): array
+    public function calendarDays(Collection $accounts, Collection $trades, ?array $names = null, ?callable $keep = null): array
     {
-        $past = self::withFeeBasis($trades->sortByDesc('closed_at')->values());
+        $every = self::withFeeBasis($trades->sortByDesc('closed_at')->values());
+        // $keep (the dashboard's coin filter) narrows the days' trades; the
+        // balance each day started with still walks every trade.
+        $past = $keep === null ? $every : $every->filter($keep)->values();
 
         // The balance each day STARTED with — after that day's transfers,
         // before its trades — so a cell's percentage is that day's P&L over
@@ -663,10 +793,11 @@ class UserStatsService
         // (what the toggle did before) made a deposit rewrite the percentage
         // of every day already shown. Same walk as Performance Analytics'
         // `daily_capital`, so the two pages agree on any given day.
-        $returns = self::dailyReturns(
-            $past,
+        $returns = ReturnCalculator::days(
+            $every,
             $this->transactions($accounts, self::FLOW_COLUMNS),
             $accounts,
+            $keep,
         );
 
         // The calendar is the one before-fees-era screen that keeps AFTER fees
