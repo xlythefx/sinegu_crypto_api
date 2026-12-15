@@ -403,6 +403,29 @@ class ExecutionQualityTest extends EngineTestCase
         });
     }
 
+    public function test_the_coin_list_stays_whole_when_a_coin_side_or_type_is_picked(): void
+    {
+        $this->twoSignals();
+        $sub = $this->makeUser(['type' => 'submaster', 'name' => 'Sub']);
+        $subKey = 'skey-'.$sub;
+        $this->makeAccount($sub, ['api_key' => $subKey]);
+        $this->signal('SELL', 10.00, 39_600, [], [$sub], 'submaster', 'DEXEUSDT');
+        $this->fill($sub, $subKey, 'SELL', 9.99, 10, 39_600, 90, 'DEXEUSDT');
+
+        $every = ['DEXEUSDT', 'LTCUSDT'];
+        $this->assertSame($every, $this->report()['coins']);
+        // Picking one coin, a side or entries only used to shrink the list to
+        // what was left, so the next coin could not be picked.
+        $this->assertSame($every, $this->report(['coin' => 'LTCUSDT'])['coins']);
+        $this->assertSame($every, $this->report(['side' => 'short'])['coins']);
+        $this->assertSame($every, $this->report(['type' => 'exit'])['coins']);
+        // Only what the chosen accounts trade: the master and customers the
+        // main signals, the sub-master its own.
+        $this->assertSame(['LTCUSDT'], $this->report(['scope' => 'master'])['coins']);
+        $this->assertSame(['LTCUSDT'], $this->report(['feed' => 'main'])['coins']);
+        $this->assertSame(['DEXEUSDT'], $this->report(['scope' => 'submaster'])['coins']);
+    }
+
     public function test_the_sub_master_counts_as_its_own_group_and_never_stands_in_a_line(): void
     {
         $this->twoSignals();

@@ -167,7 +167,7 @@ class ExecutionQuality
     {
         $f = self::filters($input);
 
-        return Cache::remember('execution-quality:v4:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
+        return Cache::remember('execution-quality:v5:'.md5(json_encode($f)), self::CACHE_SECONDS, fn () => $this->build($f));
     }
 
     /**
@@ -254,7 +254,7 @@ class ExecutionQuality
 
         return [
             'filters' => $f,
-            'coins' => $logs->pluck('ticker')->unique()->sort()->values()->all(),
+            'coins' => $this->coinList($f),
             'coverage' => [
                 'signals' => $logs->count(),
                 'measured' => count($measured),
@@ -307,6 +307,39 @@ class ExecutionQuality
         }
 
         return $query->orderBy('received_at')->get();
+    }
+
+    /**
+     * The coin picker's list (2026-12-15, the user: filters that "don't
+     * work"). It used to be the coins of the signals in view, so picking one
+     * coin left only that coin in the list, and the next coin could not be
+     * picked without going back to "Every coin". Now: every coin traded in the
+     * same dates and exchange, whatever the coin, order type and side
+     * filters, and only the feed the chosen accounts trade (the master and
+     * customers trade the main signals, the sub-master its own), so the list
+     * never offers a coin that would show nothing for them.
+     *
+     * @return list<string>
+     */
+    private function coinList(array $f): array
+    {
+        $feed = match ($f['scope']) {
+            'master', 'customers' => 'main',
+            'submaster' => 'submaster',
+            default => $f['feed'],
+        };
+        $feeds = $feed === 'all' ? TradeLog::REPORTED_FEEDS : [$feed];
+        $query = TradeLog::query()
+            ->whereBetween('ts', [$f['from'].' 00:00:00', $f['to'].' 23:59:59'])
+            ->whereNotNull('received_at')
+            ->where('filled', '>', 0)
+            ->whereIn('feed', $feeds)
+            ->where(fn ($q) => $q->whereNull('category')->orWhere('category', '!=', 'retry'));
+        if ($f['exchange'] !== 'all') {
+            $query->where('exchange', $f['exchange']);
+        }
+
+        return $query->distinct()->orderBy('ticker')->pluck('ticker')->map(fn ($t) => (string) $t)->values()->all();
     }
 
     /**
