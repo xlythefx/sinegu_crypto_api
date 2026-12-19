@@ -263,9 +263,42 @@ class TronPaymentClaims
         $settled = $this->watcher->attribute($transfer->refresh(), $invoice, $intent, $by);
 
         $this->record($transfer, $invoice, $network, $claimantUniId, TronPaymentClaim::OUTCOME_ACCEPTED, null);
+        $this->escalateHeld($transfer, $invoice);
 
         return ['ok' => true, 'status' => 200, 'code' => 'CLAIM_ACCEPTED', 'settled' => $settled,
             'message' => 'Thank you, your payment is confirmed and this invoice is now paid.'];
+    }
+
+    /**
+     * The payment has just settled on $settledOn through its owner's own
+     * transaction ID. Anyone ELSE whose claim on it was waiting for a check
+     * has now claimed a payment that is on another invoice: two customers,
+     * one payment — a dispute, with the team told. Left as it was, their
+     * claim stayed "we are checking your payment" for ever and the Overview
+     * kept counting a check nobody could finish.
+     */
+    private function escalateHeld(TronTransfer $transfer, Invoice $settledOn): void
+    {
+        $waiting = TronPaymentClaim::openHeld()
+            ->where('tron_transfer_id', $transfer->id)
+            ->where('invoice_id', '!=', $settledOn->id)
+            ->get();
+
+        foreach ($waiting as $claim) {
+            $claim->forceFill([
+                'outcome' => TronPaymentClaim::OUTCOME_DISPUTED,
+                'against_invoice_id' => $settledOn->id,
+            ])->save();
+
+            $claimantInvoice = Invoice::find($claim->invoice_id);
+            if ($claimantInvoice) {
+                $this->notifyTeam($transfer->refresh(), $claimantInvoice, (string) $claim->user_id);
+            }
+        }
+
+        if ($waiting->isNotEmpty()) {
+            self::forgetOverview();
+        }
     }
 
     /**
@@ -390,6 +423,20 @@ class TronPaymentClaims
             $transfer, $invoice, $network, $claimantUniId,
             TronPaymentClaim::OUTCOME_DISPUTED, $transfer->invoice_id !== null ? (int) $transfer->invoice_id : null,
         );
+
+        // This customer already claimed this payment and an admin has dealt
+        // with it (the claim was closed when the payment was placed, or the
+        // dispute resolved). Pasting the ID again is not a new claim: saying
+        // "our team has been alerted" would promise a look nobody is told of.
+        if (! $created) {
+            $existing = TronPaymentClaim::where('tron_transfer_id', $transfer->id)
+                ->where('invoice_id', $invoice->id)
+                ->first();
+            if ($existing && $existing->resolved_at !== null) {
+                return $this->refusal(422, 'TX_NOT_CLAIMABLE',
+                    'Our team has already reviewed this transaction. Please contact support.');
+            }
+        }
 
         // Once per (payment, invoice): pasting again must not mail the team again.
         if ($created) {

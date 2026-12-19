@@ -307,25 +307,25 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
 
         Route::get('/character', [AdminCreativeCharacterController::class, 'show']);
         Route::put('/character', [AdminCreativeCharacterController::class, 'update']);
-        Route::post('/character/refs', [AdminCreativeCharacterController::class, 'storeRef'])->middleware('throttle:20,1');
+        Route::post('/character/refs', [AdminCreativeCharacterController::class, 'storeRef'])->middleware('throttle:20,1,post-character-refs');
         Route::post('/character/refs/from-generation', [AdminCreativeCharacterController::class, 'storeRefFromGeneration'])
-            ->middleware('throttle:20,1');
+            ->middleware('throttle:20,1,post-character-refs-from-generation');
         Route::delete('/character/refs/{id}', [AdminCreativeCharacterController::class, 'destroyRef'])->whereNumber('id');
 
         // The list refreshes running rows at Higgsfield before it answers.
         Route::get('/generations', [AdminCreativeGenerationController::class, 'index']);
         // Free price check — nothing is started.
-        Route::post('/generations/estimate', [AdminCreativeGenerationController::class, 'estimate'])->middleware('throttle:60,1');
+        Route::post('/generations/estimate', [AdminCreativeGenerationController::class, 'estimate'])->middleware('throttle:60,1,post-generations-estimate');
         // Spends money, within the monthly cap (CreativeBudget, under a row lock).
-        Route::post('/generations', [AdminCreativeGenerationController::class, 'store'])->middleware('throttle:20,1');
+        Route::post('/generations', [AdminCreativeGenerationController::class, 'store'])->middleware('throttle:20,1,post-generations');
         Route::post('/generations/{id}/cancel', [AdminCreativeGenerationController::class, 'cancel'])->whereNumber('id');
 
         // The AI writer (Claude): a draft from a brief, and post ideas. Both
         // spend from the SAME monthly cap as generations (reserved before the
         // call, the real cost recorded after). Nothing is saved or published
         // here — the team edits the draft and saves the plan themselves.
-        Route::post('/ai/draft', [AdminCreativeAiController::class, 'draft'])->middleware('throttle:20,1');
-        Route::post('/ai/ideas', [AdminCreativeAiController::class, 'ideas'])->middleware('throttle:10,1');
+        Route::post('/ai/draft', [AdminCreativeAiController::class, 'draft'])->middleware('throttle:20,1,post-ai-draft');
+        Route::post('/ai/ideas', [AdminCreativeAiController::class, 'ideas'])->middleware('throttle:10,1,post-ai-ideas');
 
         // The chat agent (Claude with tools). Client-stepped: one request = at
         // most ONE model call (Cloudflare cuts a request at 100 s). Every call
@@ -335,9 +335,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::get('/agent/session', [AdminCreativeAgentController::class, 'session']);
         // The team's chats (shared since 2026-11-17).
         Route::get('/agent/sessions', [AdminCreativeAgentController::class, 'sessions']);
-        Route::post('/agent/sessions', [AdminCreativeAgentController::class, 'newSession'])->middleware('throttle:20,1');
-        Route::post('/agent/turn', [AdminCreativeAgentController::class, 'turn'])->middleware('throttle:40,1');
-        Route::post('/agent/jobs/{id}/approve', [AdminCreativeAgentController::class, 'approve'])->whereNumber('id')->middleware('throttle:20,1');
+        Route::post('/agent/sessions', [AdminCreativeAgentController::class, 'newSession'])->middleware('throttle:20,1,post-agent-sessions');
+        Route::post('/agent/turn', [AdminCreativeAgentController::class, 'turn'])->middleware('throttle:40,1,post-agent-turn');
+        Route::post('/agent/jobs/{id}/approve', [AdminCreativeAgentController::class, 'approve'])->whereNumber('id')->middleware('throttle:20,1,post-agent-jobs-approve');
         Route::post('/agent/jobs/{id}/cancel', [AdminCreativeAgentController::class, 'cancel'])->whereNumber('id');
         // Read-only: what the agent is told (system, tools, docs, the [Context]).
         Route::get('/agent/context', [AdminCreativeAgentController::class, 'context']);
@@ -369,13 +369,13 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::delete('/videos/{id}', [AdminCreativeVideoController::class, 'destroy'])->whereNumber('id');
         Route::post('/videos/{id}/scenes', [AdminCreativeVideoController::class, 'addScene'])->whereNumber('id');
         // Free price checks; nothing is started (Go is the job approve above).
-        Route::post('/videos/{id}/scenes/propose', [AdminCreativeVideoController::class, 'propose'])->whereNumber('id')->middleware('throttle:20,1');
+        Route::post('/videos/{id}/scenes/propose', [AdminCreativeVideoController::class, 'propose'])->whereNumber('id')->middleware('throttle:20,1,post-videos-scenes-propose');
         Route::delete('/videos/{id}/scenes/{sceneId}', [AdminCreativeVideoController::class, 'destroyScene'])->whereNumber(['id', 'sceneId']);
         // The MP4 is made in the browser and never stored: metadata only.
         Route::post('/videos/{id}/exported', [AdminCreativeVideoController::class, 'exported'])->whereNumber('id');
 
         Route::get('/audio', [AdminCreativeAudioController::class, 'index']);
-        Route::post('/audio', [AdminCreativeAudioController::class, 'store'])->middleware('throttle:20,1');
+        Route::post('/audio', [AdminCreativeAudioController::class, 'store'])->middleware('throttle:20,1,post-audio');
         Route::delete('/audio/{id}', [AdminCreativeAudioController::class, 'destroy'])->whereNumber('id');
     });
 
@@ -385,7 +385,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // reads what an admin reads, billing included.
         Route::get('/ai-access', [AdminAiAccessController::class, 'index']);
         Route::get('/ai-access/log', [AdminAiAccessController::class, 'log']);
-        Route::post('/ai-access/keys', [AdminAiAccessController::class, 'store'])->middleware('throttle:10,1');
+        Route::post('/ai-access/keys', [AdminAiAccessController::class, 'store'])->middleware('throttle:10,1,post-ai-access-keys');
         Route::delete('/ai-access/keys/{id}', [AdminAiAccessController::class, 'destroy'])->whereNumber('id');
         // May this key make images / clips and Idea plans in Creatives (off by default).
         Route::put('/ai-access/keys/{id}', [AdminAiAccessController::class, 'update'])->whereNumber('id');
@@ -395,9 +395,9 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // Full admins only — it can pause the agent and re-run a deploy.
         Route::get('/devbot', [\App\Http\Controllers\AdminDevBotController::class, 'index']);
         Route::put('/devbot/settings', [\App\Http\Controllers\AdminDevBotController::class, 'updateSettings']);
-        Route::post('/devbot/test', [\App\Http\Controllers\AdminDevBotController::class, 'test'])->middleware('throttle:6,1');
+        Route::post('/devbot/test', [\App\Http\Controllers\AdminDevBotController::class, 'test'])->middleware('throttle:6,1,post-devbot-test');
         Route::post('/devbot/jobs/{id}/cancel', [\App\Http\Controllers\AdminDevBotController::class, 'cancelJob'])->whereNumber('id');
-        Route::post('/devbot/jobs/{id}/retry', [\App\Http\Controllers\AdminDevBotController::class, 'retryJob'])->whereNumber('id')->middleware('throttle:10,1');
+        Route::post('/devbot/jobs/{id}/retry', [\App\Http\Controllers\AdminDevBotController::class, 'retryJob'])->whereNumber('id')->middleware('throttle:10,1,post-devbot-jobs-retry');
         // The PC agent's memory: what it learned, editable by an admin.
         Route::post('/devbot/memories', [\App\Http\Controllers\AdminDevBotController::class, 'storeMemory']);
         Route::put('/devbot/memories/{id}', [\App\Http\Controllers\AdminDevBotController::class, 'updateMemory'])->whereNumber('id');
@@ -423,7 +423,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::get('/performance', [AdminController::class, 'performance']);
         Route::get('/positions', [AdminController::class, 'positions']);
         // Real exchange reads (one per account), so throttled per admin.
-        Route::post('/positions/refresh', [AdminController::class, 'refreshPositions'])->middleware('throttle:6,1');
+        Route::post('/positions/refresh', [AdminController::class, 'refreshPositions'])->middleware('throttle:6,1,post-positions-refresh');
         Route::put('/positions/{id}', [AdminController::class, 'updatePosition']);
         Route::put('/past-positions/{id}', [AdminController::class, 'updatePastPosition']);
         Route::delete('/positions/{id}', [AdminController::class, 'deletePosition']);
@@ -433,7 +433,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // close through the engine's exit path.
         Route::get('/open-positions', [AdminOpenPositionsController::class, 'index']);
         Route::post('/open-positions/refresh', [AdminOpenPositionsController::class, 'refresh']);
-        Route::post('/open-positions/close', [AdminOpenPositionsController::class, 'close'])->middleware('throttle:10,1');
+        Route::post('/open-positions/close', [AdminOpenPositionsController::class, 'close'])->middleware('throttle:10,1,post-open-positions-close');
         // GET /users, /users/{uniId}{,/summary,/daily-pnl,/analytics} live in
         // the staff group above.
         Route::post('/users', [AdminUserController::class, 'store']);
@@ -473,7 +473,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::get('/strategy-sizing', [StrategySizingController::class, 'show']);
         Route::put('/users/{uniId}', [AdminUserController::class, 'update']);
         Route::delete('/users/{uniId}', [AdminUserController::class, 'destroy']);
-        Route::post('/users/{uniId}/refresh', [AdminUserController::class, 'refresh'])->middleware('throttle:10,1');
+        Route::post('/users/{uniId}/refresh', [AdminUserController::class, 'refresh'])->middleware('throttle:10,1,post-users-refresh');
 
         // GET /strategies is in the staff group; the toggle is admin-only.
         Route::put('/strategies/{key}', [StrategyController::class, 'setEnabled']);
@@ -481,8 +481,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::get('/assets', [AssetController::class, 'index']);
         Route::get('/assets/history', [AssetController::class, 'history']);
         // The form's Binance check: minimum order, mark price, smallest account.
-        Route::get('/assets/binance-check', [AssetController::class, 'binanceCheck'])->middleware('throttle:30,1');
-        Route::post('/assets/position-limit', [AssetController::class, 'positionLimit'])->middleware('throttle:30,1');
+        Route::get('/assets/binance-check', [AssetController::class, 'binanceCheck'])->middleware('throttle:30,1,get-assets-binance-check');
+        Route::post('/assets/position-limit', [AssetController::class, 'positionLimit'])->middleware('throttle:30,1,post-assets-position-limit');
         Route::post('/assets', [AssetController::class, 'store']);
         Route::put('/assets/{asset}', [AssetController::class, 'update']);
         Route::delete('/assets/{asset}', [AssetController::class, 'destroy']);
@@ -618,7 +618,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // Email templates: every email rendered with sample data, and preview
         // copies mailed to a reviewer. Throttled — each call can send a dozen.
         Route::get('/sandbox/emails', [SandboxEmailController::class, 'index']);
-        Route::post('/sandbox/emails/send', [SandboxEmailController::class, 'send'])->middleware('throttle:10,1');
+        Route::post('/sandbox/emails/send', [SandboxEmailController::class, 'send'])->middleware('throttle:10,1,post-sandbox-emails-send');
 
         // phpMyAdmin-style DB console. The {table} constraint is load-bearing:
         // it makes a dotted cross-schema reference (`napai_db.users`) unroutable
@@ -751,10 +751,10 @@ Route::match(['get', 'delete'], '/mcp', [McpController::class, 'notAllowed'])->m
 // The developer error bot's Telegram webhook (button taps). No user token:
 // Telegram's secret header + the owner's Telegram id are checked inside.
 Route::post('/devbot/telegram', [\App\Http\Controllers\DevBotWebhookController::class, 'handle'])
-    ->middleware('throttle:120,1');
+    ->middleware('throttle:120,1,devbot-telegram');
 // The developer agent on Christian's PC: its own key (X-Devbot-Agent-Key),
 // checked inside. Polls every few seconds, hence the roomier limit.
-Route::prefix('devbot/agent')->middleware('throttle:60,1')->group(function () {
+Route::prefix('devbot/agent')->middleware('throttle:60,1,devbot-agent')->group(function () {
     Route::post('/claim', [\App\Http\Controllers\DevBotAgentController::class, 'claim']);
     Route::post('/jobs/{id}/progress', [\App\Http\Controllers\DevBotAgentController::class, 'progress'])->whereNumber('id');
     Route::post('/jobs/{id}/finish', [\App\Http\Controllers\DevBotAgentController::class, 'finish'])->whereNumber('id');

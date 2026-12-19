@@ -137,6 +137,22 @@ class InvoiceAuditFixesTest extends EngineTestCase
         $this->assertNull($shown['realized_rate']);
     }
 
+    /**
+     * A closed LOSS with a bigger open gain, on a customer charged nothing on
+     * open trades: no fee, and the reason is not the high-water mark. Only
+     * closed profit that went uncharged is "below the mark".
+     */
+    public function test_a_month_that_lost_on_closed_trades_is_not_called_below_the_mark(): void
+    {
+        $shown = $this->shown($this->invoice([
+            'realized_pnl' => -50, 'unrealized_pnl' => 120, 'fee_realized' => 0, 'fee_unrealized' => 0,
+            'total_fee' => 0, 'status' => 'paid',
+        ]));
+
+        $this->assertSame('no_fee', $shown['state']);
+        $this->assertFalse($shown['below_mark']);
+    }
+
     public function test_a_fee_typed_by_hand_quotes_no_rate(): void
     {
         $shown = $this->shown($this->invoice([

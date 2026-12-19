@@ -418,6 +418,76 @@ class TronPaymentClaimsTest extends PaymentTestCase
         $this->sheet($this->uniA, $this->invoiceA)->assertJsonPath('claim', null);
     }
 
+    /**
+     * Payment X is ambiguous between A and B. C, who was never asked about
+     * it, pastes its ID and is held. Then B confirms it with the same ID and
+     * it settles on B. C's claim must not stay "we are checking" for ever:
+     * two customers have now claimed one payment, which is a dispute.
+     */
+    public function test_a_held_claim_becomes_a_dispute_when_the_payment_settles_on_another_invoice(): void
+    {
+        Mail::fake();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $uniC = $this->makeUser(['name' => 'Person C']);
+        $invoiceC = $this->makeInvoice($this->makeAccount($uniC, ['enabled' => 0]), $uniC);
+        $txB = $this->holdBsPayment();
+
+        $this->claim($uniC, $invoiceC, $txB)->assertStatus(202)->assertJsonPath('code', 'CLAIM_HELD');
+        $this->claim($this->uniB, $this->invoiceB, $txB)->assertOk()->assertJsonPath('code', 'CLAIM_ACCEPTED');
+
+        $this->assertSame('paid', $this->invoiceB->fresh()->status);
+        $this->assertSame('pending', $invoiceC->fresh()->status);
+
+        $claimC = TronPaymentClaim::where('invoice_id', $invoiceC->id)->firstOrFail();
+        $this->assertSame(TronPaymentClaim::OUTCOME_DISPUTED, $claimC->outcome);
+        $this->assertSame($this->invoiceB->id, (int) $claimC->against_invoice_id);
+        $this->assertNull($claimC->resolved_at);
+        Mail::assertSent(PaymentDisputedNotice::class, 1);
+
+        $this->getJson('/api/admin/insights/overview', $this->userHeaders($admin))
+            ->assertJsonPath('attention.held_claims', 0)
+            ->assertJsonPath('attention.disputed_payments', 1);
+        $this->sheet($uniC, $invoiceC)->assertJsonPath('claim.state', 'disputed');
+    }
+
+    /** After an admin has decided, pasting the ID again is not a new claim and promises nothing. */
+    public function test_a_claim_an_admin_already_closed_cannot_be_reopened_by_pasting_again(): void
+    {
+        Mail::fake();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $tx = $this->payWithNobodyWaiting();
+        $this->claim($this->uniA, $this->invoiceA, $tx)->assertStatus(202);
+
+        // The team matches the payment to B's invoice by hand: A's claim is closed.
+        $transferId = TronTransfer::firstOrFail()->id;
+        $this->postJson("/api/admin/tron-transfers/{$transferId}/attribute", ['invoice_id' => $this->invoiceB->id], $this->userHeaders($admin))
+            ->assertOk();
+        $this->assertNotNull(TronPaymentClaim::where('invoice_id', $this->invoiceA->id)->value('resolved_at'));
+
+        $this->claim($this->uniA, $this->invoiceA, $tx)
+            ->assertStatus(422)
+            ->assertJsonPath('error_code', 'TX_NOT_CLAIMABLE');
+        Mail::assertNotSent(PaymentDisputedNotice::class);
+    }
+
+    public function test_closing_a_claim_is_recorded_in_the_admin_audit(): void
+    {
+        Mail::fake();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $tx = $this->payWithNobodyWaiting();
+        $this->claim($this->uniA, $this->invoiceA, $tx)->assertStatus(202);
+
+        $claimId = TronPaymentClaim::openHeld()->value('id');
+        $this->postJson("/api/admin/tron-transfers/claims/{$claimId}/resolve", ['note' => 'Not theirs.'], $this->userHeaders($admin))
+            ->assertOk();
+
+        $this->assertDatabaseHas('admin_audit_logs', [
+            'actor_uni_id' => $admin,
+            'subject_uni_id' => $this->uniA,
+            'action' => 'payment.claim_closed',
+        ]);
+    }
+
     public function test_a_read_only_collaborator_never_sees_the_held_count(): void
     {
         $collaborator = $this->makeUser(['type' => 'collaborator']);

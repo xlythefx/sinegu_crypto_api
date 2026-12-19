@@ -163,6 +163,12 @@ class AdminTronTransferController extends Controller
 
         $claims->resolve($claim, $request->user()->uni_id, $data['note'] ?? null);
 
+        // An admin's decision on a customer's payment claim: who, on whom, what.
+        $this->audit->record($request->user()->uni_id, $claim->user_id,
+            $held ? 'payment.claim_closed' : 'payment.dispute_resolved',
+            sprintf('%s a USDT payment claim (%s) for invoice #%d', $held ? 'Closed' : 'Resolved a dispute on', $this->shortHash($claim->tx_hash), $claim->invoice_id),
+            ['claim_id' => $claim->id, 'invoice_id' => $claim->invoice_id, 'transfer_id' => $claim->tron_transfer_id, 'note' => $data['note'] ?? null]);
+
         $transfer = TronTransfer::find($claim->tron_transfer_id);
 
         return response()->json([

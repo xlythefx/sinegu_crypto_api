@@ -277,7 +277,10 @@ class Invoice extends Model
             // Whether a fee was charged at all, and — when none was on a
             // month that made money — that the reason is the high-water mark.
             'chargeable' => $feeCents > 0,
-            'below_mark' => $feeCents <= 0 && ! $manual && ($realized + $unrealized) > 0,
+            // CLOSED profit, not the month's total: a closed loss with a
+            // bigger open gain (open trades are charged nothing) is a $0
+            // month on an account that may be above its mark.
+            'below_mark' => $feeCents <= 0 && ! $manual && $realized > 0,
             'realized_rate' => $rate($feeRealized, $realized),
             'unrealized_rate' => $rate($feeUnrealized, $unrealized),
             // Same cents the payment endpoints charge, so the amount the browser

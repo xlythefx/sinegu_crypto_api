@@ -185,4 +185,24 @@ class TraderRateLimitTest extends DiscordTestCase
         Storage::disk('public')->assertExists($second);
         $this->assertCount(1, Storage::disk('public')->allFiles('profiles'));
     }
+
+    /**
+     * Every `throttle:N,M` in the route table carries its own prefix. A bare
+     * one keys on the caller alone, so all of a caller's bare throttles share
+     * ONE counter: reaching one route's limit locks them out of the others.
+     * A new route that forgets the prefix fails here.
+     */
+    public function test_no_route_shares_a_throttle_counter_by_accident(): void
+    {
+        $bare = [];
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            foreach ($route->gatherMiddleware() as $middleware) {
+                if (is_string($middleware) && preg_match('/^throttle:\d+,\d+$/', $middleware)) {
+                    $bare[] = implode('|', $route->methods()).' '.$route->uri().' ('.$middleware.')';
+                }
+            }
+        }
+
+        $this->assertSame([], $bare, "Routes with a numeric throttle and no prefix (write throttle:N,M,name):\n".implode("\n", $bare));
+    }
 }

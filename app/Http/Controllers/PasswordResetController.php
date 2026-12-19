@@ -85,9 +85,19 @@ class PasswordResetController extends Controller
 
         $user = UserCredential::where('email', $validated['email'])->first();
 
-        // The hourly / daily ceiling over the cooldown (MailSendCap). Met, the
-        // call is the same silent no-op the cooldown is: still 200.
+        // The hourly / daily ceiling over the cooldown (MailSendCap). Past it
+        // the mail SLOWS to one per code window; it never stops. Anyone can
+        // name any address here, so a cap that simply refused would let a
+        // stranger asking ten times leave the owner unable to reset for a
+        // day — told "a code is on its way" and sent nothing, the lockout the
+        // window rule above exists to prevent. Capped, a code still goes out
+        // whenever none is live: the owner always has a working code no more
+        // than CODE_TTL_MINUTES old in their inbox, and a flood is held to
+        // one mail per window (~96 a day) instead of one a minute.
         $capped = $user && $this->cap->reached('reset', (string) $user->uni_id, (string) $user->email);
+        if ($capped && ! $this->hasLiveCode($user)) {
+            $capped = false;
+        }
 
         if ($user && ! $capped && $this->resendWaitSeconds($user) === 0) {
             $this->cap->count('reset', (string) $user->uni_id, (string) $user->email);
