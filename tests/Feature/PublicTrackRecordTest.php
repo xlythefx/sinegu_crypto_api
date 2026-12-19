@@ -749,4 +749,25 @@ class PublicTrackRecordTest extends EngineTestCase
         $this->assertSame(1, $body['stats']['trades']);
         $this->assertEquals(10.0, $body['stats']['total_pnl_pct']);
     }
+
+    /**
+     * 2026-12-19 audit: the filters are part of the cache key, and any ticker
+     * shaped like one used to mint a new key and a full recompute. A coin the
+     * master never traded cannot change the answer, so it never reaches the
+     * cache.
+     */
+    public function test_a_coin_never_traded_does_not_make_a_new_cache_entry(): void
+    {
+        $this->getJson('/api/public/track-record?symbols=ZZZUSDT')
+            ->assertOk()
+            ->assertJsonPath('available', false)
+            ->assertJsonPath('symbols', ['ZZZUSDT']);
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has('public.track-record.v2.all.ZZZUSDT'));
+
+        $this->getJson('/api/public/track-record?exclude_symbols=ZZZUSDT,YYYUSDT')
+            ->assertOk()
+            ->assertJsonPath('excluded_symbols', ['YYYUSDT', 'ZZZUSDT']);
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has('public.track-record.v2.all.-YYYUSDT+ZZZUSDT'));
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has('public.track-record.v2.all'));
+    }
 }

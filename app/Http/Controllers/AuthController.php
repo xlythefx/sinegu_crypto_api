@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\UserCredential;
 use App\Services\Auth\AccessLog;
 use App\Services\Auth\EmailVerification;
+use App\Services\Auth\PersonName;
 use App\Services\ReferralService;
 use App\Services\Signup\ContactHandles;
 use App\Services\Signup\SignupSources;
@@ -41,7 +42,7 @@ class AuthController extends Controller
         ContactHandles::prepare($request);
 
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
+            'name' => PersonName::rules(),
             'email' => ['required', 'email', 'max:255', 'unique:user_credentials,email'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
             // Deliberately NOT exists-validated: invalid referral codes are
@@ -57,6 +58,7 @@ class AuthController extends Controller
             ...ContactHandles::rules(signup: true),
         ], [
             'terms.accepted' => 'You must accept the Terms and Conditions to create an account.',
+            ...PersonName::messages(),
             ...ContactHandles::messages(),
         ]);
 

@@ -21,8 +21,11 @@ class ReferralController extends Controller
 
     /**
      * GET /api/referrals — the whole referrals-dashboard payload:
-     * code, community, server-computed KPI stats, and the network array
-     * (user-surface labels: the overdue state reads "suspended").
+     * code, community, server-computed KPI stats, and the network array.
+     * Each person in it is the reduced row a REFERRER may see
+     * (ReferralService::memberForReferrer): first name, joined, active or
+     * not, and the referrer's own commission — never their P&L, rates or
+     * what they owe.
      */
     public function index(Request $request): JsonResponse
     {
@@ -93,13 +96,19 @@ class ReferralController extends Controller
      */
     public function removeMember(Request $request): JsonResponse
     {
+        // `member_id` is the id the list carries since 2026-12-19 (the
+        // tracking row's own — a referrer is no longer told the person's
+        // account id). The older key is still accepted so a page loaded
+        // before the deploy keeps working; drop it in a later release.
         $validated = $request->validate([
-            'referred_user_uni_id' => ['required', 'string', 'max:36'],
+            'member_id' => ['required_without:referred_user_uni_id', 'integer', 'min:1'],
+            'referred_user_uni_id' => ['required_without:member_id', 'string', 'max:36'],
         ]);
 
-        $deleted = ReferralTracking::where('referrer_uni_id', $request->user()->uni_id)
-            ->where('referred_user_uni_id', $validated['referred_user_uni_id'])
-            ->delete();
+        $query = ReferralTracking::where('referrer_uni_id', $request->user()->uni_id);
+        $deleted = isset($validated['member_id'])
+            ? $query->whereKey((int) $validated['member_id'])->delete()
+            : $query->where('referred_user_uni_id', $validated['referred_user_uni_id'])->delete();
 
         if ($deleted === 0) {
             return response()->json([

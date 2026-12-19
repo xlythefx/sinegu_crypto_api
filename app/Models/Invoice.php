@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Exchanges\ExchangeSchema;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -176,10 +177,24 @@ class Invoice extends Model
         return array_map(fn ($v) => $v[1], $latest);
     }
 
-    /** Owning exchange account (may be soft-deleted). */
+    /**
+     * Owning exchange account (may be soft-deleted), on the invoice's OWN
+     * venue. Ids repeat across the per-exchange account tables, so reading
+     * `binance_accounts` for a MEXC or Bybit invoice would name another
+     * account with the same id — possibly another customer's. An unknown
+     * venue falls back to Binance, the only one invoiced so far. (An EAGER
+     * load builds the relation from a blank model and so reads Binance for
+     * every row: when a second venue is invoiced, eager loads of `account`
+     * must be grouped by exchange.)
+     */
     public function account()
     {
-        return $this->belongsTo(BinanceAccount::class, 'account_id')->withTrashed();
+        $exchange = (string) ($this->exchange ?? 'binance');
+        $model = in_array($exchange, ExchangeSchema::supported(), true)
+            ? ExchangeSchema::for($exchange)->accountModel
+            : BinanceAccount::class;
+
+        return $this->belongsTo($model, 'account_id')->withTrashed();
     }
 
     public function isPaid(): bool

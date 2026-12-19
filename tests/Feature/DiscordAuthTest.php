@@ -403,11 +403,62 @@ class DiscordAuthTest extends DiscordTestCase
     {
         $uniId = $this->makeUser(['status' => 'active']);
 
-        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT], $this->userHeaders($uniId))
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT, 'current_password' => 'secret-password'], $this->userHeaders($uniId))
             ->assertOk()
             ->assertJsonPath('user.discord.id', $this->discord->profile['id']);
 
         $this->assertSame([self::ROLE_MEMBER], $this->discord->rolesOf($this->discord->profile['id']));
+    }
+
+    /**
+     * 2026-12-19 audit: a stolen bearer token could attach the thief's own
+     * Discord, and that login survived the owner's password reset. Adding a
+     * way to sign in now takes the account's password, like changing the
+     * email does.
+     */
+    public function test_linking_discord_needs_the_account_password(): void
+    {
+        $uniId = $this->makeUser(['status' => 'active']);
+        $headers = $this->userHeaders($uniId);
+
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT], $headers)
+            ->assertStatus(422)
+            ->assertJsonPath('error_code', 'PASSWORD_REQUIRED');
+
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT, 'current_password' => 'not-it'], $headers)
+            ->assertStatus(422)
+            ->assertJsonPath('error_code', 'INVALID_PASSWORD');
+
+        $this->assertNull(DB::table('user_credentials')->where('uni_id', $uniId)->value('discord_id'));
+    }
+
+    public function test_password_guesses_on_the_sign_in_link_step_are_capped_per_account(): void
+    {
+        $this->makeUser(['email' => $this->discord->profile['email']]);
+
+        // Each sign-in gets a fresh token with its own 5 tries; the account
+        // itself allows 5 wrong passwords a minute whatever the token.
+        for ($i = 1; $i <= 5; $i++) {
+            $token = $this->oauthCallback()->json('link_token');
+            $this->postJson('/api/auth/discord/link-with-password', ['link_token' => $token, 'password' => 'wrong-'.$i])
+                ->assertStatus(401);
+        }
+
+        $token = $this->oauthCallback()->json('link_token');
+        $this->postJson('/api/auth/discord/link-with-password', ['link_token' => $token, 'password' => 'secret-password'])
+            ->assertStatus(429)
+            ->assertJsonPath('error_code', 'TOO_MANY_ATTEMPTS');
+    }
+
+    public function test_an_unverified_discord_email_cannot_reach_an_existing_accounts_password_step(): void
+    {
+        $this->makeUser(['email' => $this->discord->profile['email']]);
+        $this->discord->profile['verified'] = false;
+
+        $this->oauthCallback()
+            ->assertStatus(409)
+            ->assertJsonPath('error_code', 'DISCORD_EMAIL_UNVERIFIED')
+            ->assertJsonMissingPath('link_token');
     }
 
     public function test_link_refuses_a_discord_account_already_on_another_user(): void
@@ -415,7 +466,7 @@ class DiscordAuthTest extends DiscordTestCase
         $this->makeLinkedUser();
         $uniId = $this->makeUser();
 
-        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT], $this->userHeaders($uniId))
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT, 'current_password' => 'secret-password'], $this->userHeaders($uniId))
             ->assertStatus(409)
             ->assertJsonPath('error_code', 'DISCORD_TAKEN');
     }
@@ -424,7 +475,7 @@ class DiscordAuthTest extends DiscordTestCase
     {
         $uniId = $this->makeUser(['discord_id' => '777777777777777777']);
 
-        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT], $this->userHeaders($uniId))
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT, 'current_password' => 'secret-password'], $this->userHeaders($uniId))
             ->assertStatus(409)
             ->assertJsonPath('error_code', 'ALREADY_LINKED');
     }
@@ -540,7 +591,7 @@ class DiscordAuthTest extends DiscordTestCase
         // Link from Settings for another user: the exchange itself is what
         // Discord refuses when it is down, and that IS a failure to report.
         $other = $this->makeUser();
-        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT], $this->userHeaders($other))
+        $this->postJson('/api/user/discord/link', ['code' => 'c', 'redirect_uri' => self::REDIRECT, 'current_password' => 'secret-password'], $this->userHeaders($other))
             ->assertStatus(401)
             ->assertJsonPath('error_code', 'DISCORD_DENIED');
     }

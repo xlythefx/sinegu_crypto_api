@@ -5,7 +5,7 @@
 ])
 
 @section('content')
-  <p style="margin:0 0 12px;font-size:16px;line-height:1.6;color:#111827;">Hi {{ $name }},</p>
+  <p style="margin:0 0 12px;font-size:16px;line-height:1.6;color:#111827;">Hi {{ \App\Services\Auth\PersonName::greeting($name) }},</p>
 
   <p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#374151;">
     Thanks for signing up to Pixel Alpha. Enter this code on the verification screen to confirm your email address:

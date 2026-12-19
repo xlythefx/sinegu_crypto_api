@@ -57,11 +57,17 @@ class AdminTronTransferController extends Controller
         $disputedIds = TronPaymentClaim::openDisputes()->whereIn('network', $networks)
             ->pluck('tron_transfer_id')->unique()->all();
 
+        // `claimed` likewise: transfers a customer has claimed by transaction
+        // ID that no invoice was asked about, waiting for a person (held).
+        $heldIds = TronPaymentClaim::openHeld()->whereIn('network', $networks)
+            ->pluck('tron_transfer_id')->unique()->all();
+
         $rows = TronTransfer::query()
             ->whereIn('network', $networks)
             ->when($request->query('network'), fn ($q, $n) => $q->where('network', $n))
             ->when($status === 'disputed', fn ($q) => $q->whereIn('id', $disputedIds))
-            ->when($status && $status !== 'disputed', fn ($q) => $q->where('status', $status))
+            ->when($status === 'claimed', fn ($q) => $q->whereIn('id', $heldIds))
+            ->when($status && ! in_array($status, ['disputed', 'claimed'], true), fn ($q) => $q->where('status', $status))
             ->orderByDesc('block_timestamp')
             ->limit(self::PER_PAGE_MAX)
             ->get();
@@ -122,6 +128,7 @@ class AdminTronTransferController extends Controller
                 'ignored' => (int) ($counts[TronTransfer::STATUS_IGNORED] ?? 0),
                 'rejected' => (int) ($counts[TronTransfer::STATUS_REJECTED] ?? 0),
                 'disputed' => count($disputedIds),
+                'claimed' => count($heldIds),
             ],
             'transfers' => $built,
         ]);
@@ -146,11 +153,12 @@ class AdminTronTransferController extends Controller
         if (! $claim) {
             return $this->notFound('CLAIM_NOT_FOUND', 'Claim not found.');
         }
-        if ($claim->outcome !== TronPaymentClaim::OUTCOME_DISPUTED) {
-            return $this->refused('Only a disputed claim needs resolving.');
+        $held = $claim->outcome === TronPaymentClaim::OUTCOME_HELD;
+        if (! $held && $claim->outcome !== TronPaymentClaim::OUTCOME_DISPUTED) {
+            return $this->refused('Only a disputed or waiting claim needs resolving.');
         }
         if ($claim->resolved_at !== null) {
-            return $this->refused('This dispute has already been resolved.');
+            return $this->refused($held ? 'This claim has already been closed.' : 'This dispute has already been resolved.');
         }
 
         $claims->resolve($claim, $request->user()->uni_id, $data['note'] ?? null);
@@ -159,7 +167,7 @@ class AdminTronTransferController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Dispute marked as resolved.',
+            'message' => $held ? 'Claim closed. The invoice stays unpaid.' : 'Dispute marked as resolved.',
             'transfer' => $transfer
                 ? $this->row($transfer, TronPaymentClaim::where('tron_transfer_id', $transfer->id)->orderBy('id')->get()->all())
                 : null,
@@ -240,6 +248,10 @@ class AdminTronTransferController extends Controller
             'admin:'.$request->user()->uni_id,
         );
 
+        // Whoever was waiting on this payment has their answer now.
+        TronPaymentClaims::closeHeld($transfer->id, 'admin:'.$request->user()->uni_id,
+            sprintf('Payment matched to invoice #%d by hand.', $invoice->id));
+
         if ($settled) {
             $this->audit->record($request->user()->uni_id, $invoice->user_id, 'invoice.attributed',
                 sprintf('Matched a USDT payment (%s) to invoice #%d by hand', $this->shortHash($transfer->tx_hash), $invoice->id),
@@ -284,6 +296,8 @@ class AdminTronTransferController extends Controller
             'note' => $data['note'] ?? null,
             'settled_by' => 'admin:'.$request->user()->uni_id,
         ])->save();
+
+        TronPaymentClaims::closeHeld($transfer->id, 'admin:'.$request->user()->uni_id, 'Payment set aside (ignored).');
 
         return response()->json([
             'success' => true,
@@ -408,6 +422,10 @@ class AdminTronTransferController extends Controller
             ], $claims),
             'disputed' => collect($claims)->contains(
                 fn (TronPaymentClaim $c) => $c->outcome === TronPaymentClaim::OUTCOME_DISPUTED && $c->resolved_at === null
+            ),
+            // A customer's transaction-ID claim is waiting for a person.
+            'held' => collect($claims)->contains(
+                fn (TronPaymentClaim $c) => $c->outcome === TronPaymentClaim::OUTCOME_HELD && $c->resolved_at === null
             ),
         ];
     }

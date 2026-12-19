@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\BankWireAccount;
 use App\Models\CryptoWallet;
+use App\Services\Payments\TronAddress;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,11 +18,11 @@ use Illuminate\Validation\Rule;
  */
 class PayoutMethodController extends Controller
 {
-    private const WALLET_RULES = [
-        'network' => ['required', 'string', 'max:50'],
-        'address' => ['required', 'string', 'max:255'],
-        'name' => ['required', 'string', 'max:100'],
-    ];
+    /** The only payout network (the frontend offers no other). */
+    private const NETWORKS = ['TRC20'];
+
+    /** Most saved wallets, and most saved bank accounts, per user. */
+    public const MAX_PER_TYPE = 10;
 
     private const BANK_RULES = [
         'label' => ['required', 'string', 'max:100'],
@@ -55,8 +56,12 @@ class PayoutMethodController extends Controller
     /** POST /api/payout-methods/wallets — the first wallet becomes main automatically. */
     public function storeWallet(Request $request): JsonResponse
     {
-        $validated = $request->validate(self::WALLET_RULES);
+        $validated = $this->validatedWallet($request);
         $uniId = $request->user()->uni_id;
+
+        if (CryptoWallet::where('uni_id', $uniId)->count() >= self::MAX_PER_TYPE) {
+            return $this->limitReached('wallets');
+        }
 
         $wallet = CryptoWallet::create($validated + [
             'uni_id' => $uniId,
@@ -74,7 +79,7 @@ class PayoutMethodController extends Controller
             return $this->notFound('WALLET_NOT_FOUND', 'Wallet not found.');
         }
 
-        $wallet->update($request->validate(self::WALLET_RULES));
+        $wallet->update($this->validatedWallet($request));
 
         return response()->json(['success' => true, 'wallet' => $wallet->toApiArray()]);
     }
@@ -102,6 +107,10 @@ class PayoutMethodController extends Controller
     {
         $validated = $request->validate(self::BANK_RULES);
         $uniId = $request->user()->uni_id;
+
+        if (BankWireAccount::where('uni_id', $uniId)->count() >= self::MAX_PER_TYPE) {
+            return $this->limitReached('bank accounts');
+        }
 
         $bank = BankWireAccount::create($validated + [
             'uni_id' => $uniId,
@@ -167,6 +176,44 @@ class PayoutMethodController extends Controller
         });
 
         return response()->json(['success' => true, 'message' => 'Main payout method updated.']);
+    }
+
+    /**
+     * A payout wallet's fields. The address is checked the way the receiving
+     * wallet's own is (TronAddress: base58check, never a shape regex): a
+     * one-character typo keeps the shape and loses the money, and this is the
+     * address an admin's affiliate release is pre-filled with. Stray spaces
+     * from a paste are dropped before the check.
+     */
+    private function validatedWallet(Request $request): array
+    {
+        if (is_string($request->input('address'))) {
+            $request->merge(['address' => trim($request->input('address'))]);
+        }
+
+        return $request->validate([
+            'network' => ['required', 'string', Rule::in(self::NETWORKS)],
+            'address' => [
+                'required', 'string', 'max:255',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (! is_string($value) || ! TronAddress::isValid($value)) {
+                        $fail('This is not a valid TRON (TRC20) address. Check it character by character.');
+                    }
+                },
+            ],
+            'name' => ['required', 'string', 'max:100'],
+        ], [
+            'network.in' => 'Payouts are sent as USDT on the TRON network (TRC20) only.',
+        ]);
+    }
+
+    private function limitReached(string $what): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'error_code' => 'PAYOUT_LIMIT',
+            'message' => 'You can save up to '.self::MAX_PER_TYPE." {$what}. Remove one to add another.",
+        ], 422);
     }
 
     private function notFound(string $code, string $message): JsonResponse

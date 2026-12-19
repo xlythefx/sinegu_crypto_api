@@ -73,7 +73,11 @@ use Illuminate\Support\Facades\Route;
 // `symbols` filter is part of the cache key and caller-chosen, so an unknown
 // ticker per request would be a fresh computation each time. 60/min per IP is
 // far above one call per page view and keeps that from becoming query load.
-Route::prefix('public')->middleware('throttle:60,1')->group(function () {
+// The third throttle argument is a PREFIX: without one, every plain
+// `throttle:N,1` a caller meets shares ONE counter (per IP for a guest, per
+// user when signed in), so the home page's own polling here used up the
+// Discord sign-in routes' allowance. Each numeric throttle carries its own.
+Route::prefix('public')->middleware('throttle:60,1,public')->group(function () {
     Route::get('/track-record', [PublicStatsController::class, 'trackRecord']);
     // One exchange's slice of the same record — what the Telegram recaps post,
     // one message per exchange. Unknown names 404 (no query, nothing to leak).
@@ -128,13 +132,13 @@ Route::prefix('auth')->group(function () {
     // creates an account and gets register's 5/min.
     Route::prefix('discord')->group(function () {
         Route::get('/config', [DiscordAuthController::class, 'config'])
-            ->middleware('throttle:60,1');
+            ->middleware('throttle:60,1,discord-config');
         Route::post('/callback', [DiscordAuthController::class, 'callback'])
-            ->middleware('throttle:10,1');
+            ->middleware('throttle:10,1,discord-callback');
         Route::post('/link-with-password', [DiscordAuthController::class, 'linkWithPassword'])
-            ->middleware('throttle:10,1');
+            ->middleware('throttle:10,1,discord-link-password');
         Route::post('/complete', [DiscordAuthController::class, 'complete'])
-            ->middleware('throttle:5,1');
+            ->middleware('throttle:5,1,discord-complete');
     });
 
     // The only signed-in routes an UNVERIFIED account may call: who am I, sign
@@ -151,9 +155,9 @@ Route::prefix('auth')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
 
         Route::post('/email/verify', [EmailVerificationController::class, 'verify'])
-            ->middleware(['throttle:10,1', 'activity:email.verified']);
+            ->middleware(['throttle:10,1,email-verify', 'activity:email.verified']);
         Route::post('/email/resend', [EmailVerificationController::class, 'resend'])
-            ->middleware('throttle:3,1');
+            ->middleware('throttle:3,1,email-resend');
     });
 });
 
@@ -180,27 +184,27 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
     Route::prefix('payments')->group(function () {
         Route::get('/methods', [PaymentController::class, 'methods']);
         Route::post('/stripe/checkout-session', [PaymentController::class, 'stripeCheckout'])
-            ->middleware(['throttle:12,1', 'activity:payment.card_started']);
+            ->middleware(['throttle:12,1,pay-card', 'activity:payment.card_started']);
         Route::post('/coinsbuy/deposit', [PaymentController::class, 'coinsbuyDeposit'])
-            ->middleware('throttle:12,1');
+            ->middleware('throttle:12,1,pay-coinsbuy');
 
         // Direct USDT-TRC20. The network a caller gets is decided server-side
         // from their role — a client-supplied one would let a trader settle a
         // real invoice with testnet tokens.
         Route::post('/tron/intent', [PaymentController::class, 'tronIntent'])
-            ->middleware(['throttle:12,1', 'activity:payment.crypto_started']);
+            ->middleware(['throttle:12,1,pay-tron', 'activity:payment.crypto_started']);
         // Higher limit than its siblings on purpose: the pay sheet polls this
         // every 10 s while it waits for the chain, and two open tabs would trip
         // 12/min on their own.
         Route::get('/tron/intent/{invoiceId}', [PaymentController::class, 'tronIntentStatus'])
             ->whereNumber('invoiceId')
-            ->middleware('throttle:60,1');
+            ->middleware('throttle:60,1,pay-tron-poll');
         // "That held payment is mine" — the customer's transaction ID settles
         // a payment the watcher could not place, or opens a dispute when it is
         // already on someone else's invoice (TronPaymentClaims).
         Route::post('/tron/intent/{invoiceId}/claim', [PaymentController::class, 'tronClaim'])
             ->whereNumber('invoiceId')
-            ->middleware(['throttle:10,1', 'activity:payment.txid_sent']);
+            ->middleware(['throttle:10,1,pay-claim', 'activity:payment.txid_sent']);
         // Settles an invoice WITHOUT money — the developer test button. Two
         // independent gates: this middleware (role === 'developer' exactly,
         // NOT satisfied by admin or master) and, in the controller,
@@ -208,49 +212,50 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // money. Never relax either one.
         Route::post('/tron/intent/{invoiceId}/simulate', [PaymentController::class, 'tronSimulate'])
             ->whereNumber('invoiceId')
-            ->middleware(['developer', 'throttle:12,1']);
+            ->middleware(['developer', 'throttle:12,1,pay-simulate']);
     });
 
     Route::prefix('user')->group(function () {
         // `activity:` = one row in the user's own activity log on success
         // (UserActivity; Admin → Activity and the customer's Timeline).
-        Route::put('/profile', [ProfileController::class, 'updateProfile'])->middleware('activity:profile.updated');
-        Route::delete('/email/pending', [ProfileController::class, 'cancelPendingEmail'])->middleware('activity:email.change_cancelled');
-        Route::post('/image', [ProfileController::class, 'uploadImage'])->middleware('activity:profile.image');
-        Route::put('/password', [ProfileController::class, 'updatePassword'])->middleware('activity:password.changed');
+        Route::put('/profile', [ProfileController::class, 'updateProfile'])->name('user.profile.update')
+            ->middleware(['throttle:trader-password', 'activity:profile.updated']);
+        Route::delete('/email/pending', [ProfileController::class, 'cancelPendingEmail'])->middleware(['throttle:trader-write', 'activity:email.change_cancelled']);
+        Route::post('/image', [ProfileController::class, 'uploadImage'])->middleware(['throttle:profile-image', 'activity:profile.image']);
+        Route::put('/password', [ProfileController::class, 'updatePassword'])->middleware(['throttle:trader-password', 'activity:password.changed']);
         // The first password of a Discord-only account (refused once one exists).
-        Route::post('/password/set', [ProfileController::class, 'setPassword'])->middleware('activity:password.set');
+        Route::post('/password/set', [ProfileController::class, 'setPassword'])->middleware(['throttle:trader-write', 'activity:password.set']);
         // Settings → Connect / Disconnect Discord for a signed-in user.
         Route::post('/discord/link', [DiscordAuthController::class, 'link'])
-            ->middleware(['throttle:10,1', 'activity:discord.linked']);
-        Route::delete('/discord', [DiscordAuthController::class, 'unlink'])->middleware('activity:discord.unlinked');
+            ->middleware(['throttle:trader-password', 'activity:discord.linked']);
+        Route::delete('/discord', [DiscordAuthController::class, 'unlink'])->middleware(['throttle:trader-write', 'activity:discord.unlinked']);
         // Settings → the optional Telegram / Discord usernames given at sign-up.
         Route::get('/contacts', [ContactHandleController::class, 'show']);
-        Route::put('/contacts', [ContactHandleController::class, 'update'])->middleware('activity:contacts.updated');
+        Route::put('/contacts', [ContactHandleController::class, 'update'])->middleware(['throttle:trader-write', 'activity:contacts.updated']);
         // A tester's "Fetch" on /dashboard/positions (tester role checked in
         // the controller, plus its own 15 s per-user cooldown).
         Route::post('/positions/refresh', [PositionRefreshController::class, 'refresh'])
-            ->middleware('throttle:10,1');
+            ->middleware('throttle:10,1,positions-refresh');
     });
 
     Route::prefix('referrals')->group(function () {
         Route::get('/', [ReferralController::class, 'index']);
-        Route::post('/code', [ReferralController::class, 'createCode'])->middleware('activity:referral.code_created');
+        Route::post('/code', [ReferralController::class, 'createCode'])->middleware(['throttle:trader-write', 'activity:referral.code_created']);
         Route::get('/community', [ReferralController::class, 'community']);
-        Route::post('/community', [ReferralController::class, 'saveCommunity']);
-        Route::post('/members/remove', [ReferralController::class, 'removeMember']);
+        Route::post('/community', [ReferralController::class, 'saveCommunity'])->middleware(['throttle:trader-write', 'activity:referral.community_saved']);
+        Route::post('/members/remove', [ReferralController::class, 'removeMember'])->middleware(['throttle:trader-write', 'activity:referral.member_removed']);
         Route::get('/payouts', [ReferralController::class, 'payouts']);
     });
 
     Route::prefix('payout-methods')->group(function () {
         Route::get('/', [PayoutMethodController::class, 'index']);
-        Route::post('/wallets', [PayoutMethodController::class, 'storeWallet'])->middleware('activity:payout.wallet_added');
-        Route::put('/wallets/{id}', [PayoutMethodController::class, 'updateWallet'])->middleware('activity:payout.wallet_updated');
-        Route::delete('/wallets/{id}', [PayoutMethodController::class, 'destroyWallet'])->middleware('activity:payout.wallet_removed');
-        Route::post('/banks', [PayoutMethodController::class, 'storeBank'])->middleware('activity:payout.bank_added');
-        Route::put('/banks/{id}', [PayoutMethodController::class, 'updateBank'])->middleware('activity:payout.bank_updated');
-        Route::delete('/banks/{id}', [PayoutMethodController::class, 'destroyBank'])->middleware('activity:payout.bank_removed');
-        Route::post('/set-main', [PayoutMethodController::class, 'setMain'])->middleware('activity:payout.main_set');
+        Route::post('/wallets', [PayoutMethodController::class, 'storeWallet'])->middleware(['throttle:trader-write', 'activity:payout.wallet_added']);
+        Route::put('/wallets/{id}', [PayoutMethodController::class, 'updateWallet'])->middleware(['throttle:trader-write', 'activity:payout.wallet_updated']);
+        Route::delete('/wallets/{id}', [PayoutMethodController::class, 'destroyWallet'])->middleware(['throttle:trader-write', 'activity:payout.wallet_removed']);
+        Route::post('/banks', [PayoutMethodController::class, 'storeBank'])->middleware(['throttle:trader-write', 'activity:payout.bank_added']);
+        Route::put('/banks/{id}', [PayoutMethodController::class, 'updateBank'])->middleware(['throttle:trader-write', 'activity:payout.bank_updated']);
+        Route::delete('/banks/{id}', [PayoutMethodController::class, 'destroyBank'])->middleware(['throttle:trader-write', 'activity:payout.bank_removed']);
+        Route::post('/set-main', [PayoutMethodController::class, 'setMain'])->middleware(['throttle:trader-write', 'activity:payout.main_set']);
     });
 
     // Staff reads — the ONLY admin endpoints a read-only `collaborator` may
@@ -643,19 +648,19 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // unwired exchanges (bybit) answer 400 from the controller, unknown
         // names 404 here.
         Route::post('/{exchange}', [ExchangeAccountController::class, 'store'])
-            ->whereIn('exchange', ['binance', 'bybit', 'mexc'])->middleware('activity:exchange.connected');
+            ->whereIn('exchange', ['binance', 'bybit', 'mexc'])->middleware(['throttle:exchange-connect', 'activity:exchange.connected']);
         Route::prefix('{exchange}/accounts')->whereIn('exchange', ['binance', 'bybit', 'mexc'])->group(function () {
-            Route::put('/{id}', [ExchangeAccountController::class, 'update'])->whereNumber('id')->middleware('activity:exchange.renamed');
-            Route::delete('/{id}', [ExchangeAccountController::class, 'destroy'])->whereNumber('id')->middleware('activity:exchange.disconnected');
+            Route::put('/{id}', [ExchangeAccountController::class, 'update'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.renamed']);
+            Route::delete('/{id}', [ExchangeAccountController::class, 'destroy'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.disconnected']);
             // Own 60s per-account cooldown inside the controller — see refreshBalance().
-            Route::post('/{id}/refresh-balance', [ExchangeAccountController::class, 'refreshBalance'])->whereNumber('id')->middleware('activity:exchange.rechecked');
+            Route::post('/{id}/refresh-balance', [ExchangeAccountController::class, 'refreshBalance'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.rechecked']);
         });
 
         // Binance-only forms from before MEXC existed, kept so a client built
         // against them keeps working through a deploy. Same handlers.
-        Route::put('/accounts/{id}', [ExchangeAccountController::class, 'updateBinance'])->whereNumber('id')->middleware('activity:exchange.renamed');
-        Route::delete('/accounts/{id}', [ExchangeAccountController::class, 'destroyBinance'])->whereNumber('id')->middleware('activity:exchange.disconnected');
-        Route::post('/accounts/{id}/refresh-balance', [ExchangeAccountController::class, 'refreshBalanceBinance'])->whereNumber('id')->middleware('activity:exchange.rechecked');
+        Route::put('/accounts/{id}', [ExchangeAccountController::class, 'updateBinance'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.renamed']);
+        Route::delete('/accounts/{id}', [ExchangeAccountController::class, 'destroyBinance'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.disconnected']);
+        Route::post('/accounts/{id}/refresh-balance', [ExchangeAccountController::class, 'refreshBalanceBinance'])->whereNumber('id')->middleware(['throttle:trader-write', 'activity:exchange.rechecked']);
     });
 });
 
@@ -677,7 +682,9 @@ Route::prefix('payments')
 // Machine-to-machine surface for the Python trading engine. No user token —
 // authenticated by X-Engine-Secret (`engine` middleware). Exchange-scoped so
 // Bybit/MEXC engines plug in without new routes; throttling is disabled
-// because pollers legitimately exceed the per-IP API limiter.
+// so a later global limiter can never slow the pollers. (There is no global
+// API limiter today: limits are named, per route — see
+// AppServiceProvider::configureTraderLimiting.)
 Route::prefix('engine/{exchange}')
     ->whereIn('exchange', ['binance', 'bybit', 'mexc'])
     ->middleware('engine')

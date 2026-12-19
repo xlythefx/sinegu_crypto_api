@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Mail\PasswordResetCode;
 use App\Models\UserCredential;
+use App\Services\Auth\MailSendCap;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -44,6 +45,10 @@ class PasswordResetController extends Controller
      */
     public const RESEND_COOLDOWN_SECONDS = 60;
 
+    public function __construct(private MailSendCap $cap)
+    {
+    }
+
     /**
      * POST /api/auth/forgot-password
      *
@@ -80,7 +85,13 @@ class PasswordResetController extends Controller
 
         $user = UserCredential::where('email', $validated['email'])->first();
 
-        if ($user && $this->resendWaitSeconds($user) === 0) {
+        // The hourly / daily ceiling over the cooldown (MailSendCap). Met, the
+        // call is the same silent no-op the cooldown is: still 200.
+        $capped = $user && $this->cap->reached('reset', (string) $user->uni_id, (string) $user->email);
+
+        if ($user && ! $capped && $this->resendWaitSeconds($user) === 0) {
+            $this->cap->count('reset', (string) $user->uni_id, (string) $user->email);
+
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $live = $this->hasLiveCode($user);
 

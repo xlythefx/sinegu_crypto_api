@@ -35,7 +35,7 @@ class AdminInsightsController extends Controller
     public const LIMITED_HIDDEN_OVERVIEW_KEYS = [
         'attention' => [
             'blocked_keys', 'blocked_keys_count', 'overdue_invoices', 'unpaid_invoices',
-            'unmatched_transfers', 'disputed_payments', 'paused_for_payment', 'recent_payments',
+            'unmatched_transfers', 'disputed_payments', 'held_claims', 'paused_for_payment', 'recent_payments',
             'risk_alerts',
         ],
         'headline' => ['collected_this_month'],

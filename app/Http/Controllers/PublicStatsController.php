@@ -80,7 +80,7 @@ class PublicStatsController extends Controller
      */
     public function trackRecord(Request $request): JsonResponse
     {
-        return response()->json($this->cached(null, $this->symbolsFilter($request), $this->excludeFilter($request)));
+        return response()->json($this->publicRecord(null, $request));
     }
 
     /**
@@ -94,7 +94,84 @@ class PublicStatsController extends Controller
      */
     public function trackRecordForExchange(Request $request, string $exchange): JsonResponse
     {
-        return response()->json($this->cached($exchange, $this->symbolsFilter($request), $this->excludeFilter($request)));
+        return response()->json($this->publicRecord($exchange, $request));
+    }
+
+    /**
+     * The record for an anonymous caller, with its filters reduced to coins
+     * the master has actually traded before they reach the cache.
+     *
+     * The filters are part of the cache key, and until 2026-12-19 any ticker
+     * shaped like one made a new key and a full recompute — a stranger could
+     * mint keys without end. A coin never traded cannot change the answer:
+     * excluding it changes nothing, and asking for it alone is the empty
+     * record, answered here without computing or storing anything.
+     */
+    private function publicRecord(?string $exchange, Request $request): array
+    {
+        $asked = $this->symbolsFilter($request);
+        $excludeAsked = $this->excludeFilter($request);
+        if (! $asked && ! $excludeAsked) {
+            return $this->cached($exchange, [], []);
+        }
+
+        $known = $this->tradedSymbols();
+        $symbols = array_values(array_intersect($asked, $known));
+        $exclude = array_values(array_intersect($excludeAsked, $known));
+
+        $record = $asked && ! $symbols
+            ? $this->unavailable($exchange, $asked, $exclude)
+            : $this->cached($exchange, $symbols, $exclude);
+
+        // The echo says what was ASKED, as it always has: the page reads it
+        // to know its filter was understood. Only the cache key was reduced.
+        foreach (['symbols' => $asked, 'excluded_symbols' => $excludeAsked] as $key => $value) {
+            if (array_key_exists($key, $record)) {
+                $record[$key] = $value;
+            }
+        }
+
+        return $record;
+    }
+
+    /**
+     * Every coin the master has a closed real-money trade on, any venue, as
+     * symbolKey()s. Cached like the record itself.
+     *
+     * @return list<string>
+     */
+    private function tradedSymbols(): array
+    {
+        return Cache::remember(self::CACHE_KEY.'.traded-symbols', self::CACHE_TTL_SECONDS, function (): array {
+            $master = UserCredential::where('type', 'master')->first();
+            if (! $master) {
+                return [];
+            }
+
+            $keys = [];
+            foreach (ExchangeSchema::supported() as $name) {
+                $schema = ExchangeSchema::for($name);
+                $apiKeys = DB::table($schema->accountsTable)
+                    ->where('uni_id', $master->uni_id)
+                    ->where('demo', 0)
+                    ->where('is_sandbox', 0)
+                    ->pluck('api_key')
+                    ->all();
+                if ($apiKeys === []) {
+                    continue;
+                }
+                foreach (DB::table($schema->pastPositions)->whereIn('api_key', $apiKeys)->distinct()->pluck('symbol') as $symbol) {
+                    $key = self::symbolKey((string) $symbol);
+                    if ($key !== '') {
+                        $keys[$key] = true;
+                    }
+                }
+            }
+            $symbols = array_keys($keys);
+            sort($symbols);
+
+            return $symbols;
+        });
     }
 
     /**

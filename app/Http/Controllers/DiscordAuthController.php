@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 
 /**
@@ -131,6 +132,19 @@ class DiscordAuthController extends Controller
                 return $this->suspended();
             }
 
+            // Discord has not confirmed this address belongs to this Discord
+            // account, so it proves nothing about OUR account under it — and
+            // the step below is a password prompt for that account. Without
+            // this, anyone could put a stranger's email on a Discord account
+            // and reach the stranger's password step (2026-12-19 audit).
+            if (! ($profile['verified'] ?? false)) {
+                return response()->json([
+                    'success' => false,
+                    'error_code' => 'DISCORD_EMAIL_UNVERIFIED',
+                    'message' => 'Confirm your email address on Discord first, then try again. Or sign in with your email and password.',
+                ], 409);
+            }
+
             $linkToken = $this->park('discord-link', [
                 'profile' => $profile,
                 'uni_id' => $existing->uni_id,
@@ -194,7 +208,22 @@ class DiscordAuthController extends Controller
             ], 409);
         }
 
+        // Each sign-in mints a fresh token with its own five tries, and the
+        // route's limit is per IP: neither bounds guesses against ONE
+        // account from many addresses. This does, like login's per-email cap.
+        $guessKey = 'discord-link-pw|'.$user->uni_id;
+        if (RateLimiter::tooManyAttempts($guessKey, self::MAX_LINK_ATTEMPTS)) {
+            return response()->json([
+                'success' => false,
+                'error_code' => 'TOO_MANY_ATTEMPTS',
+                'message' => 'Too many wrong passwords. Wait a minute and try again.',
+                'retry_after' => RateLimiter::availableIn($guessKey),
+            ], 429);
+        }
+
         if (! Hash::check($validated['password'], $user->password)) {
+            RateLimiter::hit($guessKey, 60);
+
             $left = (int) $parked['attempts_left'] - 1;
             if ($left <= 0) {
                 Cache::forget($key);
@@ -248,11 +277,12 @@ class DiscordAuthController extends Controller
             'terms' => ['accepted'],
             'terms_version' => ['nullable', 'string', 'max:32'],
             'referral_code' => ['nullable', 'string', 'max:50'],
-            'name' => ['nullable', 'string', 'max:255'],
+            'name' => \App\Services\Auth\PersonName::rules(required: false),
             ...SignupSources::rules(),
             ...ContactHandles::rules(ContactHandles::REQUIRED, signup: true),
         ], [
             'terms.accepted' => 'You must accept the Terms and Conditions to create an account.',
+            ...\App\Services\Auth\PersonName::messages(),
             ...ContactHandles::messages(),
         ]);
 
@@ -339,9 +369,33 @@ class DiscordAuthController extends Controller
         $validated = $request->validate([
             'code' => ['required', 'string', 'max:512'],
             'redirect_uri' => ['required', 'string', 'max:512'],
+            'current_password' => ['nullable', 'string'],
         ]);
 
         $user = $request->user();
+
+        // Connecting Discord adds a way to sign in, so it takes the account's
+        // password, exactly as changing the email does: being signed in is
+        // not enough, because a stolen session would attach the thief's own
+        // Discord and keep the account through a password reset. Checked
+        // BEFORE the code is spent, so a typo can simply be retried.
+        if ($user->hasPassword()) {
+            $password = $validated['current_password'] ?? null;
+            if ($password === null || $password === '') {
+                return response()->json([
+                    'success' => false,
+                    'error_code' => 'PASSWORD_REQUIRED',
+                    'message' => 'Enter your account password to connect Discord.',
+                ], 422);
+            }
+            if (! Hash::check($password, $user->password)) {
+                return response()->json([
+                    'success' => false,
+                    'error_code' => 'INVALID_PASSWORD',
+                    'message' => 'Incorrect password. Please try again.',
+                ], 422);
+            }
+        }
 
         $profile = $this->resolveProfile($validated['code'], $validated['redirect_uri']);
         if ($profile instanceof JsonResponse) {

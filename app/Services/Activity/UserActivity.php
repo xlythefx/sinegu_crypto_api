@@ -55,6 +55,8 @@ class UserActivity
         'payout.bank_removed',
         'payout.main_set',
         'referral.code_created',
+        'referral.community_saved',
+        'referral.member_removed',
     ];
 
     /** Plain group per action, for the filters ("Account", "Exchange", "Billing"…). */
@@ -168,6 +170,8 @@ class UserActivity
             'payout.bank_removed' => ['Removed a bank account for payouts', []],
             'payout.main_set' => ['Changed their main payout method', []],
             'referral.code_created' => ['Created a referral code', []],
+            'referral.community_saved' => ['Saved their referral community details', []],
+            'referral.member_removed' => ['Removed a person from their referral list', []],
             default => [self::fallback($action), []],
         };
     }

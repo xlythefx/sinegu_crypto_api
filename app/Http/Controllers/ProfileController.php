@@ -5,9 +5,13 @@ namespace App\Http\Controllers;
 use App\Services\Auth\EmailVerification;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Models\UserCredential;
+use App\Services\Auth\PersonName;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ProfileController extends Controller
 {
@@ -35,22 +39,29 @@ class ProfileController extends Controller
         $user = $request->user();
 
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => [
-                'required',
-                'email',
-                'max:255',
-                Rule::unique('user_credentials', 'email')->ignore($user->uni_id, 'uni_id'),
-            ],
+            'name' => PersonName::rules(),
+            // Whether the address is TAKEN is checked below, after the
+            // password: asked first, this route told anyone holding a
+            // session which emails are registered, one request each.
+            'email' => ['required', 'email', 'max:255'],
             'current_password' => ['nullable', 'string'],
-        ]);
+        ], PersonName::messages());
 
         $newEmail = trim($validated['email']);
         $emailChanges = strcasecmp($newEmail, trim((string) $user->email)) !== 0;
 
         if ($emailChanges) {
-            if ($refusal = $this->refuseEmailChange($user, $validated['current_password'] ?? null)) {
+            if ($refusal = $this->refuseEmailChange($user, $validated['current_password'] ?? null, $newEmail)) {
                 return $refusal;
+            }
+
+            $taken = UserCredential::where('email', $newEmail)
+                ->where('uni_id', '!=', $user->uni_id)
+                ->exists();
+            if ($taken) {
+                throw ValidationException::withMessages([
+                    'email' => ['The email has already been taken.'],
+                ]);
             }
         }
 
@@ -93,7 +104,7 @@ class ProfileController extends Controller
      * one resend enforces: without it this route would mail a code to any
      * address on every request, a mail bomb aimed from a logged-in account.
      */
-    private function refuseEmailChange($user, ?string $currentPassword): ?JsonResponse
+    private function refuseEmailChange($user, ?string $currentPassword, string $newEmail): ?JsonResponse
     {
         if (! $user->hasPassword()) {
             return response()->json([
@@ -130,6 +141,12 @@ class ProfileController extends Controller
             ], 409);
         }
 
+        // The hourly / daily ceiling over that cooldown, for this account and
+        // for the inbox the code would land in.
+        if ($this->verification->sendCapReached($user, $newEmail)) {
+            return EmailVerificationController::sendLimit($this->verification->sendCapRetryAfter($user, $newEmail));
+        }
+
         return null;
     }
 
@@ -157,15 +174,26 @@ class ProfileController extends Controller
         $user = $request->user();
         $column = $validated['type'] === 'banner' ? 'user_banner' : 'user_profile';
 
-        // Remove the previous file if it was a stored path (not an external URL)
-        $previous = $user->getRawOriginal($column);
-        if ($previous && ! preg_match('#^(https?://|data:)#i', $previous)) {
+        // Store first, then swap the column under a row lock and delete
+        // whatever the row held at THAT moment. Reading the old path before
+        // the upload let two uploads at once both delete the same old file
+        // and leave one of the new ones on disk with no row pointing at it.
+        $path = $request->file('image')->store("{$validated['type']}s", 'public');
+
+        $previous = DB::transaction(function () use ($user, $column, $path) {
+            $row = UserCredential::whereKey($user->getKey())->lockForUpdate()->first();
+            $previous = $row?->getRawOriginal($column);
+            ($row ?? $user)->forceFill([$column => $path])->save();
+
+            return $previous;
+        });
+
+        // A stored path only — never an external URL.
+        if ($previous && $previous !== $path && ! preg_match('#^(https?://|data:)#i', $previous)) {
             Storage::disk('public')->delete($previous);
         }
 
-        $path = $request->file('image')->store("{$validated['type']}s", 'public');
-
-        $user->forceFill([$column => $path])->save();
+        $user->refresh();
 
         return response()->json([
             'success' => true,

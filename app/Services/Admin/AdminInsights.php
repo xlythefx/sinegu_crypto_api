@@ -127,6 +127,12 @@ class AdminInsights
                 'disputed_payments' => TronPaymentClaim::openDisputes()
                     ->where('network', $this->env->tronNetworkFor(false))
                     ->distinct()->count('tron_transfer_id'),
+                // A customer claimed a payment by transaction ID that their
+                // invoice was never asked about: held until a person places
+                // it or turns it down (2026-12-19). Same cache-busting.
+                'held_claims' => TronPaymentClaim::openHeld()
+                    ->where('network', $this->env->tronNetworkFor(false))
+                    ->count(),
                 // Coins the kill switch switched off and nobody has turned back
                 // on (App\Services\Assets\KillSwitch) — the Overview's other
                 // caution strip. Cache-busted by the trip and by the re-enable.

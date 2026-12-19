@@ -50,8 +50,25 @@ class EmailVerification
     /** verify(): wrong, expired or exhausted code — nothing changed. */
     public const RESULT_REJECTED = 'rejected';
 
-    public function __construct(private AccountMail $mail)
+    public function __construct(private AccountMail $mail, private MailSendCap $cap)
     {
+    }
+
+    /**
+     * True when this account, or the inbox the code would go to, has had its
+     * share of code emails for the hour or the day (MailSendCap). Callers
+     * refuse the send; issue() itself never refuses, so sign-up's first code
+     * always goes out.
+     */
+    public function sendCapReached(UserCredential $user, ?string $to = null): bool
+    {
+        return $this->cap->reached('verify', (string) $user->uni_id, $to ?? $this->addressToProve($user));
+    }
+
+    /** Seconds until the cap lets another code out. */
+    public function sendCapRetryAfter(UserCredential $user, ?string $to = null): int
+    {
+        return $this->cap->retryAfter('verify', (string) $user->uni_id, $to ?? $this->addressToProve($user));
     }
 
     /**
@@ -88,7 +105,10 @@ class EmailVerification
             'verification_code_attempts' => 0,
         ])->save();
 
-        $this->mail->verificationCode($user, $code, self::CODE_TTL_MINUTES, $to ?? $this->addressToProve($user));
+        $recipient = $to ?? $this->addressToProve($user);
+        $this->cap->count('verify', (string) $user->uni_id, $recipient);
+
+        $this->mail->verificationCode($user, $code, self::CODE_TTL_MINUTES, $recipient);
     }
 
     /**

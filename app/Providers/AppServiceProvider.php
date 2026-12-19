@@ -135,6 +135,65 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('ai-guard', fn (Request $request) => [
             Limit::perMinute(120)->by('ai-guard|'.$request->ip()),
         ]);
+
+        $this->configureTraderLimiting();
+    }
+
+    /**
+     * What ONE signed-in trader may repeat (2026-12-19 audit). Until then the
+     * signed-in group had no limiter at all — the framework adds a default
+     * one only when asked, and a global one would also count the engine, the
+     * provider webhooks and the PC agent, which share the `api` group.
+     *
+     * Named, and keyed on the user: a plain `throttle:N,1` keys on the user
+     * ALONE, so every numeric throttle a person meets shares one counter
+     * (ten polls of one route used up another route's ten). A named limiter
+     * hashes its own name into the key.
+     */
+    private function configureTraderLimiting(): void
+    {
+        // Every place the CURRENT password is checked for a signed-in user:
+        // change-password, and the email change inside the profile save. A
+        // stolen bearer token must not turn either into a password oracle —
+        // the password is what guards the email change. Both routes share
+        // this one budget. Saving a profile WITHOUT a password (a name edit)
+        // checks nothing and only meets the general write limit.
+        RateLimiter::for('trader-password', function (Request $request) {
+            $user = $this->userKey($request);
+
+            if ($request->routeIs('user.profile.update') && ! $request->filled('current_password')) {
+                return [Limit::perMinute(60)->by('profile|'.$user)];
+            }
+
+            return [
+                Limit::perMinute(5)->by('pw|'.$user),
+                Limit::perHour(20)->by('pw-hour|'.$user),
+            ];
+        });
+
+        // Connecting an exchange mails the team, pings the engine and syncs
+        // Discord roles on every success. A person connects once or twice.
+        RateLimiter::for('exchange-connect', fn (Request $request) => [
+            Limit::perMinute(6)->by('connect|'.$this->userKey($request)),
+            Limit::perDay(20)->by('connect-day|'.$this->userKey($request)),
+        ]);
+
+        // Each upload writes up to 5 MB to disk.
+        RateLimiter::for('profile-image', fn (Request $request) => [
+            Limit::perMinute(10)->by('image|'.$this->userKey($request)),
+        ]);
+
+        // Every other trader write: far above what a person does by hand, low
+        // enough that a script cannot grind on it.
+        RateLimiter::for('trader-write', fn (Request $request) => [
+            Limit::perMinute(60)->by('write|'.$this->userKey($request)),
+        ]);
+    }
+
+    /** The signed-in user, else the IP (a limiter must never throw). */
+    private function userKey(Request $request): string
+    {
+        return (string) ($request->user()?->getAuthIdentifier() ?? $request->ip());
     }
 
     /**

@@ -206,7 +206,14 @@ class DashboardController extends Controller
                 'entry_price', 'mark_price', 'unrealized_profit', 'notional',
                 'update_time',
             ],
-        );
+        )->map(function (object $row) {
+            // The account's API key joins a row to its account; the page has
+            // no use for it, and it is a credential half (2026-12-19 audit:
+            // it was sent on every row, into every HAR file and screenshot).
+            unset($row->api_key);
+
+            return $row;
+        })->values();
 
         return response()->json(['success' => true, 'exchange' => $exchange, 'positions' => $rows]);
     }
@@ -250,7 +257,9 @@ class DashboardController extends Controller
             $row->streak = EntryStreak::forCustomer($row);
             $row->pct = isset($row->day_share) ? round($row->day_share, 2) : null;
             $row->pct_gross = isset($row->day_share_gross) ? round($row->day_share_gross, 2) : null;
-            foreach ([...EntryStreak::COLUMNS, 'entry_balance', 'pnl_net', 'pnl_fee', 'fee_known', 'pnl_gross',
+            // api_key: needed above to walk each account's balance, never by
+            // the page (see openPositions).
+            foreach ([...EntryStreak::COLUMNS, 'api_key', 'entry_balance', 'pnl_net', 'pnl_fee', 'fee_known', 'pnl_gross',
                 'trade_pct', 'trade_pct_gross', 'day_share', 'day_share_gross'] as $col) {
                 unset($row->$col);
             }

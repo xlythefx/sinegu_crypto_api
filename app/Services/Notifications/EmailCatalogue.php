@@ -12,6 +12,7 @@ use App\Mail\InvoiceUnpaidNotice;
 use App\Mail\NewRegistrationNotice;
 use App\Mail\PasswordResetCode;
 use App\Mail\AssetKillSwitchNotice;
+use App\Mail\PaymentClaimHeldNotice;
 use App\Mail\PaymentDisputedNotice;
 use App\Mail\PaymentReceived;
 use App\Mail\PaymentReminder;
@@ -305,6 +306,28 @@ class EmailCatalogue
                     claimantInvoiceId: $inv['id'],
                     claimantPeriod: $inv['period'],
                     claimedAt: '3 Oct 2026, 14:41 UTC',
+                ),
+            ],
+            [
+                'slug' => 'team-payment-claim-held',
+                'audience' => self::AUDIENCE_TEAM,
+                'title' => 'Crypto payment claim waiting for a check',
+                'trigger' => 'When a customer enters the transaction ID of a USDT payment that their invoice was never matched to. Nothing is settled until someone checks it.',
+                'to' => self::toFor('team-payment-claim-held'),
+                'live' => true,
+                'note' => 'Sent once per claim. The Admin Overview counts it until the payment is matched by hand or the claim is closed on Crypto Transfers.',
+                'mail' => new PaymentClaimHeldNotice(
+                    amount: '31.32',
+                    asset: 'USDT',
+                    network: 'TRON mainnet',
+                    txHash: $tx,
+                    receivedAt: '3 Oct 2026, 14:22 UTC',
+                    claimantName: 'Marcus Oyelaran',
+                    claimantEmail: 'marcus.oyelaran@example.com',
+                    claimantInvoiceId: 1041,
+                    claimantPeriod: 'September 2026',
+                    invoiceAmount: '31.32',
+                    claimedAt: '3 Oct 2026, 15:02 UTC',
                 ),
             ],
             [

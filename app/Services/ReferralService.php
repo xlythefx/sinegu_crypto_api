@@ -150,6 +150,44 @@ class ReferralService
     }
 
     /**
+     * One referred person as their REFERRER may see them (owner decision,
+     * 2026-12-19): a first name, when they joined, whether they are trading,
+     * and the commission the referrer earns from them. Nothing else.
+     *
+     * Left out on purpose, and pinned by ReferralMemberPrivacyTest: the
+     * person's account id, their surname, their profit and loss, their fee
+     * rates, what they have paid or still owe (the fee figures, the pending
+     * commission that mirrors an unpaid invoice, the "overdue" state — an
+     * unpaid customer only reads "inactive"). `member_id` is the tracking
+     * row's own id: it names the link, not the person, and is what "remove"
+     * takes. Admins keep the full row (the `admin` surface).
+     */
+    private function memberForReferrer(ReferralTracking $edge, ?UserCredential $user, string $internal, array $money): array
+    {
+        $first = preg_split('/\s+/u', trim((string) ($user->name ?? '')), 2)[0] ?? '';
+
+        return [
+            'member_id' => $edge->id,
+            'name' => $first !== '' ? $first : 'Member',
+            'referred_at' => $edge->created_at?->toDateTimeString(),
+            'status' => match ($internal) {
+                'active' => 'active',
+                'new' => 'new',
+                default => 'inactive',
+            },
+            'last_earnings_month' => $money['last_earnings_month'],
+            'your_fee' => $money['your_fee'],
+            'payment_release_status' => $money['payment_release_status'],
+            'commission' => array_map(fn (array $b) => [
+                'exchange' => $b['exchange'],
+                'paid_commission' => $b['paid_commission'],
+                'released_commission' => $b['released_commission'],
+                'unreleased_commission' => $b['unreleased_commission'],
+            ], $money['breakdown']),
+        ];
+    }
+
+    /**
      * The ONLY place that knows which per-exchange account tables exist.
      * When bybit_* / mexc_* account tables land, union them here — no caller
      * changes needed. SoftDeletes on BinanceAccount excludes deleted rows.
@@ -323,6 +361,17 @@ class ReferralService
             $paymentReleaseStatus = $paidTriples === []
                 ? 'n_a'
                 : ($covered === 0 ? 'pending' : ($covered === count($paidTriples) ? 'paid' : 'partial'));
+
+            if ($surface !== 'admin') {
+                $members[] = $this->memberForReferrer($edge, $user, $internal, [
+                    'last_earnings_month' => $latestPaid?->month_year,
+                    'your_fee' => $latestPaid ? round((float) $this->commission($lastEarnings, $pct), 2) : null,
+                    'payment_release_status' => $paymentReleaseStatus,
+                    'breakdown' => $breakdown,
+                ]);
+
+                continue;
+            }
 
             $members[] = [
                 'user_uni_id' => $uniId,

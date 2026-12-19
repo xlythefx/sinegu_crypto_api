@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Mail\PaymentClaimHeldNotice;
 use App\Mail\PaymentDisputedNotice;
 use App\Models\Invoice;
 use App\Models\PaymentIntent;
@@ -315,6 +316,115 @@ class TronPaymentClaimsTest extends PaymentTestCase
         $this->assertSame('paid', $this->invoiceA->fresh()->status);
         // The leftover reservation is closed so it cannot hold a stranger's payment.
         $this->assertSame(0, PaymentIntent::open()->count());
+    }
+
+    // ---- a claim on a payment nobody was asked about (2026-12-19) ----------
+
+    /**
+     * B pays without ever opening the pay sheet: the payment is unmatched and
+     * no invoice is asked about it. A owes the same amount and reads the
+     * transaction ID off the public explorer. That used to settle A's invoice
+     * with B's money, and B was never told.
+     */
+    private function payWithNobodyWaiting(): string
+    {
+        $tx = $this->hash();
+        $this->fakeTron([$this->tronPage([$this->tronItem(['transaction_id' => $tx])])]);
+        $this->scan();
+
+        $transfer = TronTransfer::firstOrFail();
+        $this->assertSame(TronTransfer::STATUS_UNMATCHED, $transfer->status);
+        $this->assertEmpty($transfer->candidate_invoice_ids);
+
+        return $tx;
+    }
+
+    public function test_a_claim_on_a_payment_nobody_was_asked_about_waits_for_a_person(): void
+    {
+        Mail::fake();
+        $tx = $this->payWithNobodyWaiting();
+
+        $this->claim($this->uniA, $this->invoiceA, $tx)
+            ->assertStatus(202)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('code', 'CLAIM_HELD')
+            ->assertJsonPath('settled', false)
+            ->assertJsonPath('invoice_status', 'pending')
+            ->assertJsonPath('claim.state', 'under_review');
+
+        $this->assertSame('pending', $this->invoiceA->fresh()->status);
+        $transfer = TronTransfer::firstOrFail();
+        $this->assertSame(TronTransfer::STATUS_UNMATCHED, $transfer->status);
+        $this->assertNull($transfer->invoice_id);
+        $this->assertSame(TronPaymentClaim::OUTCOME_HELD, TronPaymentClaim::firstOrFail()->outcome);
+        Mail::assertSent(PaymentClaimHeldNotice::class, 1);
+
+        // Pasting it again changes nothing and mails nobody again.
+        $this->claim($this->uniA, $this->invoiceA, $tx)->assertStatus(202);
+        Mail::assertSent(PaymentClaimHeldNotice::class, 1);
+        $this->assertSame(1, TronPaymentClaim::count());
+
+        // The pay sheet keeps saying so on a reload, and never shows the ID.
+        $sheet = $this->sheet($this->uniA, $this->invoiceA)->assertJsonPath('claim.state', 'under_review');
+        $this->assertStringNotContainsString($tx, $sheet->getContent());
+    }
+
+    public function test_the_team_sees_a_held_claim_and_placing_the_payment_closes_it(): void
+    {
+        Mail::fake();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $tx = $this->payWithNobodyWaiting();
+        $this->claim($this->uniA, $this->invoiceA, $tx)->assertStatus(202);
+
+        $this->getJson('/api/admin/insights/overview', $this->userHeaders($admin))
+            ->assertJsonPath('attention.held_claims', 1);
+
+        $this->getJson('/api/admin/tron-transfers?status=claimed', $this->userHeaders($admin))
+            ->assertOk()
+            ->assertJsonPath('counts.claimed', 1)
+            ->assertJsonCount(1, 'transfers')
+            ->assertJsonPath('transfers.0.held', true)
+            ->assertJsonPath('transfers.0.claims.0.outcome', 'held')
+            ->assertJsonPath('transfers.0.claims.0.owner.name', 'Person A');
+
+        // The team checked: it is A's. The ordinary "match by hand" settles it.
+        $transferId = TronTransfer::firstOrFail()->id;
+        $this->postJson("/api/admin/tron-transfers/{$transferId}/attribute", ['invoice_id' => $this->invoiceA->id], $this->userHeaders($admin))
+            ->assertOk();
+
+        $this->assertSame('paid', $this->invoiceA->fresh()->status);
+        $claim = TronPaymentClaim::firstOrFail();
+        $this->assertNotNull($claim->resolved_at);
+        $this->assertSame('admin:'.$admin, $claim->resolved_by);
+
+        $this->getJson('/api/admin/insights/overview', $this->userHeaders($admin))
+            ->assertJsonPath('attention.held_claims', 0);
+    }
+
+    public function test_an_admin_can_turn_a_held_claim_down(): void
+    {
+        Mail::fake();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $tx = $this->payWithNobodyWaiting();
+        $this->claim($this->uniA, $this->invoiceA, $tx)->assertStatus(202);
+
+        $claimId = TronPaymentClaim::openHeld()->value('id');
+        $this->postJson("/api/admin/tron-transfers/claims/{$claimId}/resolve", ['note' => 'Not theirs: B sent it.'], $this->userHeaders($admin))
+            ->assertOk()
+            ->assertJsonPath('transfer.held', false);
+
+        $this->assertSame('pending', $this->invoiceA->fresh()->status);
+        $this->assertSame(0, TronPaymentClaim::openHeld()->count());
+        $this->sheet($this->uniA, $this->invoiceA)->assertJsonPath('claim', null);
+    }
+
+    public function test_a_read_only_collaborator_never_sees_the_held_count(): void
+    {
+        $collaborator = $this->makeUser(['type' => 'collaborator']);
+
+        $response = $this->getJson('/api/admin/insights/overview', $this->userHeaders($collaborator))->assertOk();
+
+        $this->assertArrayNotHasKey('held_claims', $response->json('attention'));
     }
 
     // ---- what a claim refuses ----------------------------------------------

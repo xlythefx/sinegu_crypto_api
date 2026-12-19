@@ -105,6 +105,10 @@ class EmailVerificationController extends Controller
             ], 409);
         }
 
+        if ($this->verification->sendCapReached($user)) {
+            return self::sendLimit($this->verification->sendCapRetryAfter($user));
+        }
+
         $this->verification->issue($user);
 
         return response()->json([
@@ -112,6 +116,18 @@ class EmailVerificationController extends Controller
             'message' => 'A new code is on its way.',
             'retry_after' => EmailVerification::RESEND_COOLDOWN_SECONDS,
         ]);
+    }
+
+    /** 429 SEND_LIMIT: the hourly / daily ceiling on code emails (MailSendCap). */
+    public static function sendLimit(int $retryAfter): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'error_code' => 'SEND_LIMIT',
+            'code' => 'SEND_LIMIT',
+            'message' => 'Too many codes were requested. Please try again in about an hour, or write to support.',
+            'retry_after' => $retryAfter,
+        ], 429);
     }
 
     /**

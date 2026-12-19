@@ -40,6 +40,8 @@ class TeamNotices
             'when' => 'A customer\'s invoice is paid: by card, USDT, or marked paid by an admin.'],
         'team-payment-disputed' => ['group' => 'Billing', 'title' => 'Disputed crypto payment', 'default' => self::DEFAULT_TEAM, 'critical' => false,
             'when' => 'A second customer claims a USDT payment that is already on another invoice.'],
+        'team-payment-claim-held' => ['group' => 'Billing', 'title' => 'Crypto payment claim waiting for a check', 'default' => self::DEFAULT_TEAM, 'critical' => false,
+            'when' => 'A customer enters the transaction ID of a USDT payment their invoice was never matched to. Nothing is settled until someone checks it.'],
         'team-kill-switch' => ['group' => 'Trading', 'title' => 'Kill switch switched a coin off', 'default' => self::DEFAULT_TEAM, 'critical' => false,
             'when' => 'The master lost the set number of trades in a row on a coin, so the coin was turned off for everyone.'],
         'trade-failure-summary' => ['group' => 'Trading', 'title' => 'Hourly summary of trades that need a look', 'default' => self::DEFAULT_ALERTS, 'critical' => false,
