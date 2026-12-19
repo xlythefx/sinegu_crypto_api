@@ -20,6 +20,7 @@ class Invoice extends Model
         'user_id', 'account_id', 'exchange', 'api_key', 'month_year',
         'equity_start', 'equity_end', 'realized_pnl', 'realized_pnl_gross', 'exchange_fees',
         'unrealized_pnl', 'deposit_amount', 'adjusted_equity', 'capital_flow', 'performance_equity',
+        'period_return_pct',
         'hwm_before', 'hwm_after', 'new_realized_profit', 'new_unrealized_profit',
         'fee_realized', 'fee_unrealized', 'total_fee', 'fee_source', 'status', 'due_date',
         'paid_at', 'payment_provider', 'payment_reference', 'paid_amount',
@@ -229,6 +230,28 @@ class Invoice extends Model
             : 0.0;
 
         $paid = $this->status === 'paid';
+        $feeCents = $this->feeCents();
+        $manual = ($this->fee_source ?? 'pnl') === 'manual';
+
+        // Past due the way the PAUSE reads it (scopeUnpaidPastDue): marked
+        // overdue / failed, or pending with the due date BEHIND today. Never
+        // `due_date->isPast()`: that is true from 00:00 UTC on the due date
+        // itself, hours before the billing hour's pause, so the page said
+        // "Overdue" beside "Due today".
+        $overdue = ! $paid && $feeCents > 0 && (
+            in_array($this->status, ['overdue', 'failed'], true)
+            || ($this->due_date !== null && $this->due_date->lt(today()))
+        );
+
+        // The rate each fee line was charged at, off the row's own unrounded
+        // figures — null when no rate applied (nothing charged, a loss, or a
+        // fee typed by hand). The page used to divide in the browser, where
+        // 17.5% became 18% and a month under the mark became "0% of +$500".
+        $rate = fn (float $fee, float $profit): ?float => (! $manual && $fee > 0 && $profit > 0)
+            ? round($fee / $profit * 100, 2)
+            : null;
+        $feeRealized = $f($this->fee_realized);
+        $feeUnrealized = $f($this->fee_unrealized);
 
         return [
             'id' => (string) $this->id,
@@ -246,25 +269,39 @@ class Invoice extends Model
             'paid_date' => $paid ? ($this->paid_at ?? $this->updated_at)?->toDateString() : null,
             'payment_provider' => $this->payment_provider,
             'status' => $paid ? 'paid' : 'pending',
-            'is_overdue' => ! $paid
-                && $this->due_date
-                && $this->due_date->isPast()
-                && $this->feeCents() > 0,
+            'is_overdue' => $overdue,
+            // ONE answer to "where does this invoice stand", for every screen
+            // that shows it: a $0 month is stored `paid` but nothing was paid
+            // and nothing is owed, so it is `no_fee`, never `paid`.
+            'state' => $feeCents <= 0 ? 'no_fee' : ($paid ? 'paid' : ($overdue ? 'overdue' : 'outstanding')),
+            // Whether a fee was charged at all, and — when none was on a
+            // month that made money — that the reason is the high-water mark.
+            'chargeable' => $feeCents > 0,
+            'below_mark' => $feeCents <= 0 && ! $manual && ($realized + $unrealized) > 0,
+            'realized_rate' => $rate($feeRealized, $realized),
+            'unrealized_rate' => $rate($feeUnrealized, $unrealized),
             // Same cents the payment endpoints charge, so the amount the browser
             // echoes back can never disagree with what we bill.
-            'total_fee' => $this->feeCents() / 100,
+            'total_fee' => $feeCents / 100,
             // 'manual' = an admin typed total_fee; the realized/unrealized fee
             // split is then zero and the screens print one line instead.
             'fee_source' => $this->fee_source ?? 'pnl',
             'currency' => 'USD',
+            // DEPRECATED (kept for a page loaded before 2026-12-19): the
+            // month's profit over the high-water mark — a second way of
+            // computing a return. Screens show `period_return_pct` instead.
             'performance_gain' => $performanceGain,
+            // The month's return as every other page computes it: its UTC
+            // days' % added, after fees, stored when the invoice was made.
+            // Null = not recorded.
+            'period_return_pct' => $this->period_return_pct === null ? null : round((float) $this->period_return_pct, 2),
             'current_balance' => round($f($this->equity_end), 2),
             'hwm_before' => round($hwmBefore, 2),
             'hwm_after' => round($f($this->hwm_after), 2),
             'realized_pnl' => round($realized, 2),
             'unrealized_pnl' => round($unrealized, 2),
-            'fee_realized' => round($f($this->fee_realized), 2),
-            'fee_unrealized' => round($f($this->fee_unrealized), 2),
+            'fee_realized' => round($feeRealized, 2),
+            'fee_unrealized' => round($feeUnrealized, 2),
             'deposit_amount' => round($deposit, 2),
             // Net money added (+) or taken out (−) during the month. It moves
             // the high-water mark with it and is never billed as profit, so a

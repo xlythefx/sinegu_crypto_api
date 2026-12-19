@@ -857,39 +857,13 @@ class AdminUserController extends Controller
             'kind' => \App\Services\Admin\CustomerStatus::kind($last->payment_provider),
         ] : null;
 
-        if ($user->type !== 'user') {
-            return ['month_estimate' => null, 'month_estimate_note' => 'Not billed: staff and the master are never invoiced.', 'last_invoice' => $lastInvoice];
-        }
-
-        $month = now()->format('Y-m');
-        $rates = [
-            'realized' => (float) ($user->realized_percentage ?? \App\Models\UserCredential::DEFAULT_REALIZED_PERCENTAGE),
-            'unrealized' => (float) ($user->unrealized_percentage ?? \App\Models\UserCredential::DEFAULT_UNREALIZED_PERCENTAGE),
-        ];
-        $total = 0.0;
-        $counted = 0;
-        try {
-            foreach (ExchangeSchema::supported() as $ex) {
-                if (! InvoiceService::canInvoice($ex) || ($exchange !== 'all' && $exchange !== $ex)) {
-                    continue;
-                }
-                $model = ExchangeSchema::for($ex)->accountModel;
-                foreach ($model::where('uni_id', $user->uni_id)->where('demo', 0)->where('is_sandbox', 0)->get() as $account) {
-                    $total += (float) $this->invoices->computeForAccount($account, $month, $rates, $ex)['total_fee'];
-                    $counted++;
-                }
-            }
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning('Admin profile: month fee estimate failed.', ['uni_id' => $user->uni_id, 'error' => $e->getMessage()]);
-
-            return ['month_estimate' => null, 'month_estimate_note' => 'Could not be worked out right now.', 'last_invoice' => $lastInvoice];
-        }
+        // One estimate, shared with the trader's own dashboard card
+        // (App\Services\Billing\MonthFeeEstimate) so the two cannot disagree.
+        $estimate = app(\App\Services\Billing\MonthFeeEstimate::class)->forUser($user, $exchange);
 
         return [
-            'month_estimate' => $counted ? round($total, 2) : null,
-            'month_estimate_note' => $counted
-                ? 'If the month ended now: '.(float) $rates['realized'].'% of the profit after fees, only above the high-water mark.'
-                : 'No live account on a billed exchange.',
+            'month_estimate' => $estimate['total'],
+            'month_estimate_note' => $estimate['note'],
             'last_invoice' => $lastInvoice,
         ];
     }

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Billing\MonthFeeEstimate;
 use App\Services\Positions\EntryStreak;
 use App\Services\Returns\ReturnCalculator;
 use App\Services\UserStatsService;
@@ -11,7 +12,7 @@ use Illuminate\Support\Collection;
 
 class DashboardController extends Controller
 {
-    public function __construct(private UserStatsService $stats) {}
+    public function __construct(private UserStatsService $stats, private MonthFeeEstimate $monthFee) {}
 
     /**
      * The `?exchange=` filter every endpoint here honours: the dashboard's
@@ -67,7 +68,10 @@ class DashboardController extends Controller
         );
 
         $assets = [];
-        foreach ($past->groupBy('symbol') as $symbol => $trades) {
+        // One coin is one row, whatever each venue calls it (LTCUSDT on
+        // Binance, LTC_USDT on MEXC): grouped on the raw symbol it was listed
+        // twice. The row keeps the first spelling seen for its label.
+        foreach ($past->groupBy(fn ($t) => UserStatsService::coinKey($t->symbol)) as $symbol => $trades) {
             $gross = $this->assetStats($trades, 'pnl_gross') + [
                 'return_pct' => $share($trades, 'day_share_gross'),
                 // The deepest fall of the coin's return, in % points.
@@ -284,10 +288,24 @@ class DashboardController extends Controller
             return $exchange;
         }
 
-        return response()->json([
-            'success' => true,
-            'summary' => $this->stats->summary($request->user()->uni_id, $exchange, null, $this->coins($request)),
-        ]);
+        $summary = $this->stats->summary($request->user()->uni_id, $exchange, null, $this->coins($request));
+
+        // "Fee this month": the estimate for the RUNNING month. The summary's
+        // own figure sums invoices for this month, which cannot exist until
+        // it has ended — so the customer's card read $0.00 always (the admin
+        // profile had the same fault until 2026-11-11). One estimate, shared.
+        $estimate = $this->monthFee->forUser($request->user(), $exchange);
+        $summary['commissions'] = [
+            'total' => $estimate['total'] ?? 0.0,
+            'month' => $estimate['month'],
+            'rows' => $estimate['rows'],
+            // False = this account is not billed (staff, master) or the
+            // figure could not be worked out; the card then shows the note.
+            'estimate' => $estimate['billed'] && $estimate['total'] !== null,
+            'note' => $estimate['note'],
+        ];
+
+        return response()->json(['success' => true, 'summary' => $summary]);
     }
 
     /**

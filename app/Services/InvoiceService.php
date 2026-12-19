@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\BinanceAccount;
 use App\Http\Controllers\AdminInsightsController;
 use App\Models\Invoice;
+use App\Services\Billing\InvoiceMonthReturn;
 use App\Services\Billing\PaymentNotifier;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\BinancePnlSource;
@@ -25,6 +26,7 @@ class InvoiceService
         private BinancePnlSource $binance,
         private EngineCache $engineCache,
         private PaymentNotifier $payments,
+        private InvoiceMonthReturn $monthReturn,
     ) {}
 
     private function sourceFor(string $exchange): PnlSource
@@ -87,6 +89,9 @@ class InvoiceService
         // Regenerating from P&L replaces a manual fee on an unpaid row, so the
         // row must stop claiming it was typed by hand.
         $attributes['fee_source'] = 'pnl';
+        // The month's return, the one way every page computes it — stored on
+        // the row so the printed invoice restates it (InvoiceMonthReturn).
+        $attributes['period_return_pct'] = $this->monthReturn->for((int) $account->id, $exchange, $monthYear);
 
         $key = ['exchange' => $exchange, 'account_id' => $account->id, 'month_year' => $monthYear];
         $existing = Invoice::where($key)->first();
@@ -143,6 +148,7 @@ class InvoiceService
         $attributes = $this->computeForAccount($account, $monthYear, ['realized' => 0, 'unrealized' => 0], $exchange);
 
         return Invoice::updateOrCreate($key, array_merge($attributes, [
+            'period_return_pct' => $this->monthReturn->for((int) $account->id, $exchange, $monthYear),
             'fee_realized' => 0,
             'fee_unrealized' => 0,
             'total_fee' => round($amount, 2),

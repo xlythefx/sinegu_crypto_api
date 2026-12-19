@@ -522,7 +522,10 @@ class UserStatsService
             return $out;
         };
 
-        $byAsset = $groupSeries($past->groupBy('symbol'));
+        // By coin, not by the venue's spelling of it: Binance says LTCUSDT
+        // and MEXC LTC_USDT, and grouping on the raw symbol listed one coin
+        // twice for anyone trading it on both (2026-12-19).
+        $byAsset = $groupSeries($past->groupBy(fn ($p) => self::coinKey($p->symbol)));
         $byStrategy = $groupSeries($past->groupBy(fn ($p) => $p->strategy ?? 'Manual'));
 
         // ---- High-water mark & commissions ----------------------------
@@ -531,11 +534,24 @@ class UserStatsService
         $invoices = DB::table('invoices')
             ->where('user_id', $uniId)
             ->whereIn('exchange', $exchanges)
+            // Never the scenario runner's scratch rows: one of them (hwm
+            // 99,999 on a throwaway account) would become the card's figure.
+            ->where(fn ($q) => $q->whereNull('api_key')->orWhere('api_key', 'not like', 'SBXINV-%'))
             ->get();
         // Each account's CURRENT mark (latest month), never the highest ever —
-        // a withdrawal lowers the mark since 2026-11-08.
-        $hwm = max([0.0, ...array_values(Invoice::latestHwmByAccount($invoices))]);
-        $hwm = max($hwm, $equity);
+        // a withdrawal lowers the mark since 2026-11-08 — and each account at
+        // ITS OWN mark or balance, whichever is higher, then added up. Until
+        // 2026-12-19 this took the highest single mark and compared it with
+        // the POOLED balance: marks of 1,000 and nothing, beside balances of
+        // 900 and 500, read 1,400 — a peak neither account stands at.
+        $marks = Invoice::latestHwmByAccount($invoices);
+        $hwm = 0.0;
+        foreach ($accounts as $a) {
+            $hwm += max(
+                (float) ($marks[$a->exchange.':'.$a->id] ?? 0.0),
+                (float) ($a->balance ?? 0) + (float) ($a->unrealized_pnl ?? 0),
+            );
+        }
 
         $currentMonth = Carbon::now()->format('Y-m');
         $monthInvoices = $invoices->where('month_year', $currentMonth);
@@ -556,7 +572,9 @@ class UserStatsService
         );
         $periods = [
             'daily' => $today,
-            'weekly' => $today->copy()->subDays(7),
+            // Today and the six days before it. `subDays(7)` with "on or
+            // after" was EIGHT days under a "Weekly" label.
+            'weekly' => $today->copy()->subDays(6),
             'monthly' => $today->copy()->startOfMonth(),
         ];
         $pnlBreakdown = [];
@@ -593,6 +611,11 @@ class UserStatsService
             'fees' => $fees,
             'net_deposits' => round($netDeposits, 2),
             'equity_curve' => $curve,
+            // The level the curve STARTED at, before its first day's trades.
+            // The first point is already that day's close, so "change since
+            // the start" measured from it left the first day out. $0 when
+            // coins are picked (their curve is P&L from nothing).
+            'equity_open' => $keep === null ? round($equity - (float) $dailyPnl->sum(), 2) : 0.0,
             'metrics' => $metrics,
             'daily_pnl' => $dailyPnl,
             'daily_pnl_gross' => $dailyGross,
@@ -727,7 +750,8 @@ class UserStatsService
         $today = $now->toDateString();
         $windows = [
             'daily' => $today,
-            'weekly' => $now->copy()->subDays(7)->toDateString(),
+            // Seven days counting today — the same window as the dollars.
+            'weekly' => $now->copy()->subDays(6)->toDateString(),
             'monthly' => $now->copy()->startOfMonth()->toDateString(),
             'all' => null,
         ];
@@ -815,15 +839,22 @@ class UserStatsService
                 'pct' => $day['pct'],
                 'pct_gross' => $day['pct_gross'],
                 'fees' => round((float) $trades->sum('pnl_fee'), 2),
-                'wins' => $trades->where('pnl_net', '>', 0)->count(),
-                'losses' => $trades->where('pnl_net', '<', 0)->count(),
+                // A close with no P&L yet is neither. Both bases, because the
+                // popup follows the page's "Profit shown" switch: a trade can
+                // win on price and lose to its fee.
+                'wins' => $trades->filter(fn ($t) => $t->realized_pnl !== null && $t->pnl_net > 0)->count(),
+                'losses' => $trades->filter(fn ($t) => $t->realized_pnl !== null && $t->pnl_net < 0)->count(),
+                'wins_gross' => $trades->filter(fn ($t) => $t->realized_pnl !== null && $t->pnl_gross > 0)->count(),
+                'losses_gross' => $trades->filter(fn ($t) => $t->realized_pnl !== null && $t->pnl_gross < 0)->count(),
                 'trades' => $trades->map(fn ($t) => [
                     'id' => $t->id,
                     'exchange' => $t->exchange,
                     'symbol' => $t->symbol,
                     'position_side' => $t->position_side,
                     'position_amt' => (float) $t->position_amt,
-                    'realized_pnl' => round((float) $t->realized_pnl, 2),
+                    // Null = the exchange has not reported this close's P&L
+                    // yet. Never 0.0: that printed a green "+$0.00" trade.
+                    'realized_pnl' => $t->realized_pnl === null ? null : round((float) $t->realized_pnl, 2),
                     // The fee already taken out of realized_pnl, and whether
                     // it is the estimate or the exchange's receipts (null on
                     // a gross row) — so the popup can mark a pending "est.".

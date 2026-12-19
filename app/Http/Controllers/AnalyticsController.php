@@ -80,7 +80,13 @@ class AnalyticsController extends Controller
         }
         $from = $this->date($request->query('from'));
         $to = $this->date($request->query('to'));
-        $symbols = $this->chips($request->query('symbols'));
+        // Coins are compared by UserStatsService::coinKey, never by a venue's
+        // spelling: LTCUSDT (Binance) and LTC_USDT (MEXC) are one coin, and
+        // as raw names they were two chips, each filtering half its trades.
+        $symbols = array_values(array_unique(array_filter(array_map(
+            fn (string $s) => UserStatsService::coinKey($s),
+            $this->chips($request->query('symbols')),
+        ))));
         $symbolMode = $this->mode($request->query('symbol_mode'));
         $strategies = $this->chips($request->query('strategies'));
         $strategyMode = $this->mode($request->query('strategy_mode'));
@@ -99,7 +105,7 @@ class AnalyticsController extends Controller
 
         $transactions = $this->stats->transactions($accounts);
 
-        $passesChips = fn ($p) => $this->passes($symbols, $symbolMode, trim((string) $p->symbol))
+        $passesChips = fn ($p) => $this->passes($symbols, $symbolMode, UserStatsService::coinKey($p->symbol))
             && $this->passes($strategies, $strategyMode, $this->strategyKey($p->strategy));
 
         // Date-scoped but NOT chip-scoped: this is what the chip lists are built
@@ -112,7 +118,7 @@ class AnalyticsController extends Controller
         $past = $inRange->filter($passesChips)->values();
 
         $availableSymbols = $inRange
-            ->map(fn ($p) => trim((string) $p->symbol))
+            ->map(fn ($p) => UserStatsService::coinKey($p->symbol))
             ->filter()
             ->unique()
             ->sort()

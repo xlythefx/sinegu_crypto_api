@@ -108,7 +108,10 @@ class DashboardExchangeFilterTest extends EngineTestCase
         // 1.273% × 550/1,689.89 (Binance's 1,140 less a 0.11 estimated fee) = 0.41.
         $this->assertEquals(2.83, $s['returns']['all']['pct']);
         $this->assertArrayNotHasKey('pct_base', $s);
-        $this->assertSame(['Binance', 'Bybit', 'MEXC'], array_column($s['commissions']['rows'], 'exchange'));
+        // "Fee this month" is the running estimate (2026-12-19), one row per
+        // venue we BILL on that the customer has a live account on — Binance
+        // only so far; MEXC and Bybit are not invoiced yet.
+        $this->assertSame(['Binance'], array_column($s['commissions']['rows'], 'exchange'));
         $this->assertSame(['BTCUSDT', 'ETHUSDT'], collect($s['by_asset'])->pluck('id')->sort()->values()->all());
     }
 
@@ -124,7 +127,9 @@ class DashboardExchangeFilterTest extends EngineTestCase
         $this->assertEquals(50, $s['net_deposits']);
         $this->assertEquals(1.27, $s['returns']['all']['pct']);   // 7 on 550
         $this->assertSame(1, $s['metrics']['trades']);
-        $this->assertSame(['MEXC'], array_column($s['commissions']['rows'], 'exchange'));
+        // MEXC is not invoiced yet: no row, and the card is told it is not an estimate.
+        $this->assertSame([], $s['commissions']['rows']);
+        $this->assertFalse($s['commissions']['estimate']);
         $this->assertSame(['BTCUSDT'], array_column($s['by_asset'], 'id'));
 
         $b = $this->summary('?exchange=binance');
