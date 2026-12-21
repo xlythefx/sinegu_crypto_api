@@ -7,6 +7,7 @@ use App\Models\AssetChange;
 use App\Services\Assets\AssetCreator;
 use App\Services\Assets\AssetHistory;
 use App\Services\Assets\BinanceSizingCheck;
+use App\Services\Assets\CoinTradingStatus;
 use App\Services\Assets\KillSwitch;
 use App\Services\Assets\PendingSizing;
 use App\Services\Assets\StreakSizing;
@@ -46,6 +47,30 @@ class AssetController extends Controller
         private PendingSizing $pendingSizing,
         private AssetHistory $history,
     ) {}
+
+    /**
+     * GET /api/admin/assets/trading-status?uni_id=&exchange= — which coins are
+     * NOT trading and why (CoinTradingStatus). Every staff role: it says
+     * on / off / who trades it, never a size. `uni_id` judges for that person
+     * (their feed, their exchanges); without it, for anyone.
+     */
+    public function tradingStatus(Request $request, CoinTradingStatus $status): JsonResponse
+    {
+        $validated = $request->validate([
+            'uni_id' => ['nullable', 'string', 'max:64'],
+            'exchange' => ['nullable', 'string', 'max:16'],
+        ]);
+        $uniId = $validated['uni_id'] ?? null;
+        if ($uniId !== null && ! DB::table('user_credentials')->where('uni_id', $uniId)->exists()) {
+            return response()->json(['success' => false, 'message' => 'User not found.'], 404);
+        }
+        $exchange = $validated['exchange'] ?? null;
+        if ($exchange !== null && ! ExchangeSchema::isSupported($exchange)) {
+            $exchange = null; // 'all' or anything unknown = every exchange in view
+        }
+
+        return response()->json(['success' => true] + $status->compute($uniId, $exchange));
+    }
 
     /** GET /api/admin/assets */
     public function index(): JsonResponse

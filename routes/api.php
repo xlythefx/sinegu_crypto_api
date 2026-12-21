@@ -283,6 +283,11 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         // The Strategies list AND the strategy detail page both read only this.
         Route::get('/strategies', [StrategyController::class, 'index']);
 
+        // Which coins are NOT trading and why (on/off, kill switch, who trades
+        // it, the exchange) — Trading Assets, a user's Performance Analytics
+        // and the Strategies pages. No sizes, so every staff role.
+        Route::get('/assets/trading-status', [AssetController::class, 'tradingStatus']);
+
         // Admin → Visitors: the public website's traffic. Every staff role,
         // IP included (owner, 2026-10-28).
         Route::get('/visitors/summary', [AdminVisitorController::class, 'summary']);
