@@ -91,7 +91,8 @@ final class GuideTools implements Toolset
                 'sub-master' => 'A SECOND house account (role "submaster", real money, currently on Binance) that trades its OWN '
                     .'signals from QuantLab since 20 Nov 2026, not the master\'s TradingView ones — so its results are not the '
                     .'master\'s and not a customer\'s. Its trades are named by strategy: "VWMA Reversion - QuantLab (Submaster)", '
-                    .'and since 11 Dec 2026 "ANN Strategy V3 (QL)" (BTC, ETH, BNB, RUNE; QL = QuantLab). '
+                    .'since 11 Dec 2026 "ANN Strategy V3 (QL)" (BTC, ETH, BNB, RUNE; QL = QuantLab), and since 21 Dec '
+                    .'2026 "ICT Asia (QL)" (EGLD, IOTX, COTI; long only, one trade a day). '
                     .'Never billed, not a customer, not staff. Use who=submaster (trades, accounts, users) or feed=submaster '
                     .'(signals). Its few trades before QuantLab (19–20 Nov 2026, "SubMaster-v1") came from TradingView.',
                 'customer' => 'A user with role "user". Staff (admin, developer, tester, collaborator) are never customers.',
