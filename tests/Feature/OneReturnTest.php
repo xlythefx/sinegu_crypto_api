@@ -28,7 +28,7 @@ class OneReturnTest extends EngineTestCase
         return ['Authorization' => 'Bearer '.UserCredential::find($uniId)->createToken('spa')->plainTextToken];
     }
 
-    private function close(string $exchange, int $accountId, string $at, float $pnl, ?float $entryBalance): void
+    private function close(string $exchange, int $accountId, string $at, float $pnl, ?float $entryBalance, ?string $strategy = null): void
     {
         static $order = 700000;
         $account = DB::table("{$exchange}_accounts")->find($accountId);
@@ -37,6 +37,7 @@ class OneReturnTest extends EngineTestCase
             'position_side' => 'LONG', 'position_amt' => 10, 'exit_price' => 52, 'realized_pnl' => $pnl,
             'exchange_fee' => 0, 'fee_source' => 'actual', 'side' => 'SELL', 'order_id' => ++$order,
             'closed_at' => $at, 'entry_balance' => $entryBalance, 'is_sandbox' => 0, 'created_at' => now(),
+            'strategy' => $strategy,
         ]);
     }
 
@@ -234,5 +235,53 @@ class OneReturnTest extends EngineTestCase
         $asset = $this->getJson('/api/dashboard/asset-performance', $this->headersFor($user))->assertOk()->json('assets.0');
         $this->assertEquals(3.0, $asset['net']['max_drawdown_pct']);
         $this->assertEquals(0.0, $asset['net']['return_pct']);   // 2 − 3 + 1
+    }
+
+    /**
+     * Per-strategy figures (2026-12-22, the admin's Strategies sub-page) read
+     * the same % as the page with that strategy's chip picked, and add up to
+     * the page's Total Return. Binance, 10,000:
+     *   3 Nov  VWMA +100 sized on 10,000 = +1.00%
+     *   3 Nov  ANN   +50 sized on 10,000 = +0.50%   (day: 1.50%)
+     *   5 Nov  ANN   −30 sized on 10,150 = −0.2956% → −0.30
+     * VWMA 1.00%, ANN 0.50 − 0.30 = 0.20%, the page 1.50 − 0.30 = 1.20%.
+     */
+    public function test_each_strategy_reads_the_same_as_its_chip(): void
+    {
+        Carbon::setTestNow('2026-11-20 12:00:00');
+        Cache::flush();
+        $admin = $this->makeUser(['type' => 'admin']);
+        $user = $this->makeUser(['name' => 'Eve Sample']);
+        $acc = $this->makeAccount($user, ['initial_deposit' => 10000, 'balance' => 10120, 'created_at' => '2026-10-01 00:00:00']);
+        $this->close('binance', $acc, '2026-11-03 10:00:00', 100, 10000, 'VWMA');
+        $this->close('binance', $acc, '2026-11-03 11:00:00', 50, 10000, 'ANN');
+        $this->close('binance', $acc, '2026-11-05 10:00:00', -30, 10150, 'ANN');
+        $headers = $this->headersFor($admin);
+
+        $page = $this->getJson("/api/admin/users/{$user}/analytics", $headers)->assertOk()->json('analytics');
+        $this->assertEquals(1.20, self::sumDays($page['daily_returns']));
+        $rows = collect($page['by_strategy'])->keyBy('strategy');
+        $this->assertSame(['VWMA', 'ANN'], $rows->keys()->all()); // best after fees first
+        $this->assertEquals(1.00, $rows['VWMA']['return_pct_net']);
+        $this->assertEquals(0.20, $rows['ANN']['return_pct_net']);
+        $this->assertEquals(1.20, round($rows->sum('return_pct_net'), 2));
+        $this->assertEquals(round($page['total_realized_net'], 2), round($rows->sum('realized_pnl_net'), 2));
+        $this->assertSame(2, $rows['ANN']['trades']);
+        $this->assertEquals(50.0, $rows['ANN']['win_rate_net']);
+        $this->assertEquals(1.67, $rows['ANN']['profit_factor_net']);
+        $this->assertEquals(0.30, $rows['ANN']['max_drawdown_pct_net']); // 0.50 → 0.20
+        $this->assertCount(2, $rows['ANN']['days']);
+
+        // The page with ANN's chip picked reads the same 0.20%.
+        $chip = $this->getJson("/api/admin/users/{$user}/analytics?strategies[]=ANN&strategy_mode=include", $headers)
+            ->assertOk()->json('analytics');
+        $this->assertEquals(0.20, self::sumDays($chip['daily_pct_filtered']));
+        $this->assertSame(['ANN'], array_column($chip['by_strategy'], 'strategy'));
+
+        // A date range narrows the strategy's days too.
+        $one = $this->getJson("/api/admin/users/{$user}/analytics?from=2026-11-05&to=2026-11-05", $headers)
+            ->assertOk()->json('analytics.by_strategy');
+        $this->assertSame(['ANN'], array_column($one, 'strategy'));
+        $this->assertEquals(-0.30, $one[0]['return_pct_net']);
     }
 }

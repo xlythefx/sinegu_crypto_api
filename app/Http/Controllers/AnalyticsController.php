@@ -265,6 +265,8 @@ class AnalyticsController extends Controller
         }
         usort($bySymbol, fn ($a, $b) => abs($b['realized_pnl']) <=> abs($a['realized_pnl']));
 
+        $byStrategy = $this->byStrategy($past, $everyTrade, $transactions, $accounts, $passesChips, $from, $to);
+
         // ---- Per-exchange: one entry per venue in scope ----------------
         // `accounts` is what lets the page tell "this venue made nothing" from
         // "you have no account on this venue". Without it both render as a
@@ -372,6 +374,7 @@ class AnalyticsController extends Controller
                 'day_of_week' => $dayOfWeek,
                 'monthly' => $monthly,
                 'by_symbol' => $bySymbol,
+                'by_strategy' => $byStrategy,
                 'by_exchange' => $byExchange,
                 'flows' => $flows,
                 'quality' => $quality,
@@ -380,6 +383,78 @@ class AnalyticsController extends Controller
                 'risk_net' => $riskNet,
             ],
         ]);
+    }
+
+    /**
+     * One entry per strategy in view (2026-12-22, the admin's "Strategies"
+     * sub-page): its money, win / loss figures and its return %.
+     *
+     * The % is the one every screen uses (ReturnCalculator, "one return %
+     * everywhere"): the strategy's trades' share of each UTC day, the days
+     * added — exactly what the page reads with that strategy's chip picked.
+     * The money is still every trade's (balances walk everything), so the
+     * strategies' %s add up to the page's Total Return, to the rounding of
+     * each day to 2 dp. Plain keys are before fees, `*_net` after, like
+     * `by_symbol`. Sorted by P&L after fees, best first.
+     *
+     * @param  Collection  $past  the trades in view (dates + chips)
+     * @param  callable(object): bool  $passesChips
+     * @return list<array<string, mixed>>
+     */
+    private function byStrategy(
+        Collection $past,
+        Collection $everyTrade,
+        Collection $transactions,
+        Collection $accounts,
+        callable $passesChips,
+        ?string $from,
+        ?string $to,
+    ): array {
+        $out = [];
+        foreach ($past->groupBy(fn ($p) => $this->strategyKey($p->strategy)) as $key => $rows) {
+            $key = (string) $key;
+            $keep = fn ($t) => $passesChips($t)
+                && $this->strategyKey($t->strategy) === $key
+                && $this->withinRange((string) $t->closed_at, $from, $to);
+            $days = ReturnCalculator::days($everyTrade, $transactions, $accounts, $keep);
+            $period = ReturnCalculator::period($days);
+            $pcts = array_column($days, 'pct');
+            $pctsGross = array_column($days, 'pct_gross');
+            $measured = fn (array $p) => array_filter($p, fn ($v) => $v !== null) !== [];
+            $gross = UserStatsService::tradeRatios($rows, 'pnl_gross');
+            $net = UserStatsService::tradeRatios($rows, 'pnl_net');
+
+            $out[] = [
+                'strategy' => $key,
+                'trades' => $rows->count(),
+                'realized_pnl' => round((float) $rows->sum('pnl_gross'), 2),
+                'realized_pnl_net' => round((float) $rows->sum('pnl_net'), 2),
+                'fees' => round((float) $rows->sum('pnl_fee'), 2),
+                'return_pct' => $period['pct_gross'],
+                'return_pct_net' => $period['pct'],
+                // Days with no balance on record: skipped, never read as 0%.
+                'unmeasured_days' => $period['unmeasured'],
+                'max_drawdown_pct' => $measured($pctsGross) ? ReturnCalculator::maxDrawdown($pctsGross) : null,
+                'max_drawdown_pct_net' => $measured($pcts) ? ReturnCalculator::maxDrawdown($pcts) : null,
+                'win_rate' => $gross['win_rate'],
+                'win_rate_net' => $net['win_rate'],
+                'profit_factor' => $gross['profit_factor'],
+                'profit_factor_net' => $net['profit_factor'],
+                'first_close' => (string) $rows->min('closed_at'),
+                'last_close' => (string) $rows->max('closed_at'),
+                // The days as they add up, for the row's small curve.
+                'days' => array_map(fn (string $date, array $d) => [
+                    'date' => $date,
+                    'pct' => $d['pct'],
+                    'pct_gross' => $d['pct_gross'],
+                    'pnl' => $d['pnl'],
+                    'pnl_gross' => $d['pnl_gross'],
+                ], array_keys($days), array_values($days)),
+            ];
+        }
+        usort($out, fn ($a, $b) => $b['realized_pnl_net'] <=> $a['realized_pnl_net']);
+
+        return $out;
     }
 
     /**
