@@ -172,6 +172,8 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
     Route::get('/analytics', [AnalyticsController::class, 'index']);
     // Read-only asset catalog for traders (enabled assets, no sizing columns).
     Route::get('/assets', [AssetController::class, 'catalog']);
+    // The trader's own coins: which take no new trade right now (dashboard coin cards).
+    Route::get('/assets/trading-status', [AssetController::class, 'myTradingStatus']);
     Route::get('/binance/positions', [DashboardController::class, 'openPositions']);
     Route::get('/binance/past-positions', [DashboardController::class, 'pastPositions']);
 

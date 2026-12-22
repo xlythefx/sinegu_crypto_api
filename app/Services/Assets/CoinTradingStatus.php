@@ -124,6 +124,35 @@ class CoinTradingStatus
         ];
     }
 
+    /**
+     * The same verdict for the signed-in customer's OWN dashboard (the user,
+     * 2026-12-22: "show it to the customer too"). Only what they need to
+     * read their coin cards: trading or not, and a state worded for them.
+     * The kill switch reads as a plain switch-off (`off`), and nothing names
+     * another account's feed, the kill switch's reason or the asset rows.
+     *
+     * @return array{venues: list<string>, coins: array<string, array{trading: bool, state: string, venues: list<array{exchange: string, state: string}>}>}
+     */
+    public function forTrader(string $uniId, ?string $exchange = null): array
+    {
+        $full = $this->compute($uniId, $exchange);
+        $plain = fn (string $s): string => $s === 'killed' ? 'off' : $s;
+
+        $coins = [];
+        foreach ($full['coins'] as $coin => $c) {
+            $coins[$coin] = [
+                'trading' => $c['trading'],
+                'state' => $plain($c['state']),
+                'venues' => array_map(
+                    fn (array $v) => ['exchange' => $v['exchange'], 'state' => $plain($v['state'])],
+                    $c['venues'],
+                ),
+            ];
+        }
+
+        return ['venues' => $full['venues'], 'coins' => $coins];
+    }
+
     /** One asset row on one venue: what stops a new entry there, first gate first. */
     private function rowState(Asset $a, ?string $exchange, ?array $traded, ?string $feed): string
     {

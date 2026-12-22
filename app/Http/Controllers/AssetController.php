@@ -72,6 +72,22 @@ class AssetController extends Controller
         return response()->json(['success' => true] + $status->compute($uniId, $exchange));
     }
 
+    /**
+     * GET /api/assets/trading-status?exchange= — the signed-in trader's own
+     * coins: which take no new trade right now (CoinTradingStatus::forTrader,
+     * customer wording, nothing about other accounts).
+     */
+    public function myTradingStatus(Request $request, CoinTradingStatus $status): JsonResponse
+    {
+        $validated = $request->validate(['exchange' => ['nullable', 'string', 'max:16']]);
+        $exchange = $validated['exchange'] ?? null;
+        if ($exchange !== null && ! ExchangeSchema::isSupported($exchange)) {
+            $exchange = null;
+        }
+
+        return response()->json(['success' => true] + $status->forTrader($request->user()->uni_id, $exchange));
+    }
+
     /** GET /api/admin/assets */
     public function index(): JsonResponse
     {

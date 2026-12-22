@@ -140,4 +140,58 @@ class CoinTradingStatusTest extends PaymentTestCase
         $this->fetchStatus($trader)->assertForbidden();
         $this->fetchStatus($collaborator, ['uni_id' => 'nobody'])->assertNotFound();
     }
+
+    public function test_a_trader_reads_their_own_coins_in_plain_words(): void
+    {
+        $this->asset('LTCUSDT');
+        $this->asset('RENDERUSDT', ['enabled' => 0]);
+        Asset::whereKey($this->asset('ATOMUSDT')->asset_id)->update([
+            'enabled' => 0, 'killed_at' => now(), 'killed_reason' => 'The master lost 3 trades in a row on ATOMUSDT.',
+        ]);
+        $this->asset('DEXEUSDT', ['feeds' => ['submaster']]);
+
+        $trader = $this->makeUser();
+        $this->makeAccount($trader);
+
+        $res = $this->withHeaders($this->userHeaders($trader))
+            ->getJson('/api/assets/trading-status')->assertOk()
+            ->assertJsonPath('venues', ['binance']);
+
+        $coins = $res->json('coins');
+        $this->assertTrue($coins['LTCUSDT']['trading']);
+        $this->assertSame('off', $coins['RENDERUSDT']['state']);
+        // The kill switch reads as a plain switch-off, its reason never sent.
+        $this->assertSame('off', $coins['ATOMUSDT']['state']);
+        $this->assertSame('off', $coins['ATOMUSDT']['venues'][0]['state']);
+        $this->assertSame('feed_only', $coins['DEXEUSDT']['state']);
+
+        // Nothing about other accounts or the asset rows.
+        $body = $res->getContent();
+        $this->assertStringNotContainsString('killed', $body);
+        $this->assertStringNotContainsString('submaster', $body);
+        $this->assertStringNotContainsString('master lost', $body);
+        $this->assertNull($res->json('rows'));
+        $this->assertNull($res->json('feed'));
+        $this->assertNull($res->json('engine_venues'));
+        $this->assertArrayNotHasKey('only_feeds', $coins['LTCUSDT']);
+    }
+
+    public function test_a_trader_sees_only_their_own_verdict(): void
+    {
+        $this->asset('DEXEUSDT', ['feeds' => ['submaster']]);
+        $sub = $this->makeUser(['type' => 'submaster']);
+        $this->makeAccount($sub);
+        $trader = $this->makeUser();
+        $this->makeAccount($trader);
+
+        // A uni_id in the query is ignored: the verdict is always the caller's.
+        $this->withHeaders($this->userHeaders($trader))
+            ->getJson('/api/assets/trading-status?uni_id='.$sub)->assertOk()
+            ->assertJsonPath('coins.DEXEUSDT.trading', false);
+        $this->withHeaders($this->userHeaders($sub))
+            ->getJson('/api/assets/trading-status')->assertOk()
+            ->assertJsonPath('coins.DEXEUSDT.trading', true);
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders(['Authorization' => ''])->getJson('/api/assets/trading-status')->assertUnauthorized();
+    }
 }
