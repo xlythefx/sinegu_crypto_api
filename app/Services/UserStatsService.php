@@ -394,7 +394,7 @@ class UserStatsService
         // the days' % still walk every trade (ReturnCalculator $keep).
         $coins = self::coinKeys($coins);
         $keep = self::coinFilter($coins);
-        $openRows = $this->openPositions($accounts, ['api_key', 'symbol', 'unrealized_profit']);
+        $openRows = $this->openPositions($accounts, ['api_key', 'symbol', 'position_side', 'unrealized_profit']);
         $coinList = self::coinList($everyTrade, $openRows);
         $past = $keep === null ? $everyTrade : $everyTrade->filter($keep)->values();
         if ($keep !== null) {
@@ -525,7 +525,12 @@ class UserStatsService
         // By coin, not by the venue's spelling of it: Binance says LTCUSDT
         // and MEXC LTC_USDT, and grouping on the raw symbol listed one coin
         // twice for anyone trading it on both (2026-12-19).
-        $byAsset = $groupSeries($past->groupBy(fn ($p) => self::coinKey($p->symbol)));
+        // Each coin also names the strategy of its latest trade (2026-12-27).
+        $latest = $this->latestStrategies($past, $openRows);
+        $byAsset = array_map(
+            fn (array $row) => $row + ['strategy' => $latest[$row['id']] ?? null],
+            $groupSeries($past->groupBy(fn ($p) => self::coinKey($p->symbol))),
+        );
         $byStrategy = $groupSeries($past->groupBy(fn ($p) => $p->strategy ?? 'Manual'));
 
         // ---- High-water mark & commissions ----------------------------
@@ -707,6 +712,52 @@ class UserStatsService
         usort($list, fn ($a, $b) => [$b['trades'], $a['key']] <=> [$a['trades'], $b['key']]);
 
         return $list;
+    }
+
+    /**
+     * The strategy of each coin's LATEST trade: the entry tag of a position
+     * open now, else the newest closed trade that carries one (a close with
+     * no strategy never hides the last known name). It says who traded the
+     * coin last, NOT that the strategy is still switched on (the user,
+     * 2026-12-27: "even though strat is off dont mind it").
+     *
+     * A tag counts only beside its own open position (same account, coin and
+     * side): one can outlive a position that was closed outside the bot.
+     *
+     * @param  Collection  $trades  closed trades, oldest first
+     * @return array<string, string> coinKey => strategy
+     */
+    private function latestStrategies(Collection $trades, Collection $openRows): array
+    {
+        $out = [];
+        foreach ($trades as $t) {
+            $name = trim((string) ($t->strategy ?? ''));
+            if ($name !== '') {
+                $out[self::coinKey($t->symbol)] = $name;
+            }
+        }
+        if ($openRows->isEmpty()) {
+            return $out;
+        }
+
+        $slot = fn (object $r): string => implode('|', [
+            $r->exchange, $r->api_key, self::coinKey($r->symbol), strtoupper((string) $r->position_side),
+        ]);
+        $open = $openRows->mapWithKeys(fn ($r) => [$slot($r) => true]);
+        $tags = DB::table('open_strategies')
+            ->whereIn('api_key', $openRows->pluck('api_key')->unique()->all())
+            ->whereNotNull('strategy')
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get(['exchange', 'api_key', 'symbol', 'position_side', 'strategy']);
+        foreach ($tags as $tag) {
+            $name = trim((string) $tag->strategy);
+            if ($name !== '' && isset($open[$slot($tag)])) {
+                $out[self::coinKey($tag->symbol)] = $name;
+            }
+        }
+
+        return $out;
     }
 
     /**
