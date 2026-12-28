@@ -44,6 +44,7 @@ class RiskAlerts
         RiskAlert::KEY_REFUSED => 'House account key refused',
         RiskAlert::ENGINE_DOWN => 'Bot engine not answering',
         RiskAlert::ASSETS_UNAVAILABLE => 'Signal refused: coin list unavailable',
+        RiskAlert::PAYMENT_PROBLEM => 'A customer was charged and the invoice could not use it',
     ];
 
     public function __construct(private EngineCache $engine)

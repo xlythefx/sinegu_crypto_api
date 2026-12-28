@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Invoice;
+use App\Models\RiskAlert;
+use App\Services\Alerts\RiskAlerts;
 use App\Services\InvoiceService;
 use App\Models\UserCredential;
 use App\Services\Payments\PaymentEnvironment;
@@ -28,6 +30,7 @@ class StripeWebhookController extends Controller
         private InvoiceService $invoices,
         private PaymentEventRecorder $events,
         private PaymentEnvironment $env,
+        private RiskAlerts $alerts,
     ) {}
 
     public function handle(Request $request): JsonResponse
@@ -90,6 +93,7 @@ class StripeWebhookController extends Controller
                 'invoice_id' => (int) $invoiceId, 'outcome' => 'invoice_not_found',
                 'provider_status' => $paymentStatus,
             ]);
+            $this->alertUnusedCharge($event, null, "invoice #{$invoiceId}, which no longer exists");
 
             return response()->json(['success' => true, 'received' => true]);
         }
@@ -101,6 +105,7 @@ class StripeWebhookController extends Controller
                 'account_id' => $invoice->account_id, 'outcome' => 'already_paid',
                 'provider_status' => $paymentStatus,
             ]);
+            $this->alertIfPaidTwice($event, $invoice);
 
             return response()->json(['success' => true, 'already_paid' => true]);
         }
@@ -151,6 +156,8 @@ class StripeWebhookController extends Controller
                 'expected_amount' => $expectedCents / 100,
                 'message' => "Expected {$expectedCents} {$expectedCurrency}, received {$paidCents} {$currency}.",
             ]);
+            $this->alertUnusedCharge($event, $invoice, sprintf(
+                'invoice #%d, which asks for $%s', $invoice->id, number_format($expectedCents / 100, 2)));
 
             return response()->json(['success' => true, 'received' => true]);
         }
@@ -166,6 +173,9 @@ class StripeWebhookController extends Controller
             'amount' => $paidCents / 100, 'amount_currency' => strtoupper($currency),
             'expected_amount' => $expectedCents / 100,
         ]);
+        if (! $settled) {
+            $this->alertIfPaidTwice($event, $invoice->fresh() ?? $invoice);
+        }
 
         return response()->json([
             'success' => true,
@@ -174,5 +184,44 @@ class StripeWebhookController extends Controller
             'provider' => 'stripe',
             'reference' => $sessionId,
         ]);
+    }
+
+    /** Paid already, by something other than this very session: a second charge. */
+    private function alertIfPaidTwice(\Stripe\Event $event, Invoice $invoice): void
+    {
+        if ($invoice->payment_reference !== (string) ($event->data->object->id ?? '')) {
+            $this->alertUnusedCharge($event, $invoice, "invoice #{$invoice->id}, which was already paid");
+        }
+    }
+
+    /**
+     * Money left a customer's card and no invoice could take it (2026-12-28).
+     * Until then this was one log line, so nobody refunded it. Live charges
+     * only: a test card moves no money. Best-effort like every RiskAlert, so
+     * Stripe still gets its 200.
+     */
+    private function alertUnusedCharge(\Stripe\Event $event, ?Invoice $invoice, string $for): void
+    {
+        $session = $event->data->object;
+        $cents = (int) ($session->amount_total ?? 0);
+        if (! ($event->livemode ?? false) || $cents <= 0) {
+            return;
+        }
+
+        $sessionId = (string) ($session->id ?? '');
+        $name = $invoice ? trim((string) UserCredential::query()->whereKey($invoice->user_id)->value('name')) : '';
+        $amount = number_format($cents / 100, 2).' '.strtoupper((string) ($session->currency ?? ''));
+
+        $this->alerts->raise(
+            RiskAlert::PAYMENT_PROBLEM,
+            'stripe:'.$sessionId,
+            sprintf('%s paid %s by card for %s', $name !== '' ? $name : 'A customer', $amount, $for),
+            [
+                'The money was taken from the card, but the invoice was not changed.',
+                'Find the payment in Stripe, then refund it, or mark the invoice paid by hand if it covers what is owed.',
+                'Stripe session: '.$sessionId,
+            ],
+            telegram: true,
+        );
     }
 }

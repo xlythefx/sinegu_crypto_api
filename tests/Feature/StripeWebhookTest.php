@@ -266,4 +266,75 @@ class StripeWebhookTest extends PaymentTestCase
 
         $this->assertSame('cs_first', $invoice->fresh()->payment_reference);
     }
+
+    // ---- money taken that the invoice could not use (2026-12-28) ----------
+
+    /** @return array{0: \App\Models\Invoice, 1: array} */
+    private function liveCharge(array $session = [], array $invoice = []): array
+    {
+        $user = $this->makeUser(['name' => 'Ann Payer']);
+        $row = $this->makeInvoice($this->makeAccount($user), $user, $invoice);
+        $event = $this->stripeEvent(array_merge(['metadata' => ['invoice_id' => (string) $row->id]], $session));
+        $event['livemode'] = true;
+
+        return [$row, $event];
+    }
+
+    public function test_a_charge_for_an_old_amount_alerts_the_team(): void
+    {
+        [$invoice, $event] = $this->liveCharge(['amount_total' => 2000]);
+
+        $this->sendEvent($event)->assertOk();
+
+        $this->assertSame('pending', $invoice->fresh()->status);
+        $alert = \App\Models\RiskAlert::sole();
+        $this->assertSame('payment_problem', $alert->kind);
+        $text = $alert->title.' '.implode(' ', $alert->lines);
+        $this->assertStringContainsString('Ann Payer', $text);
+        $this->assertStringContainsString('20.00', $text);
+        $this->assertStringContainsString('12.34', $text);
+    }
+
+    public function test_a_second_payment_for_a_paid_invoice_alerts_the_team(): void
+    {
+        [$invoice, $event] = $this->liveCharge([], ['status' => 'paid', 'payment_provider' => 'tron', 'payment_reference' => 'tx1']);
+
+        $this->sendEvent($event)->assertOk();
+
+        $this->assertSame('tron', $invoice->fresh()->payment_provider);
+        $this->assertStringContainsString('already paid', \App\Models\RiskAlert::sole()->title);
+    }
+
+    public function test_a_charge_for_a_deleted_invoice_alerts_the_team(): void
+    {
+        [$invoice, $event] = $this->liveCharge();
+        $invoice->delete();
+
+        $this->sendEvent($event)->assertOk();
+
+        $this->assertSame(1, \App\Models\RiskAlert::where('kind', 'payment_problem')->count());
+    }
+
+    /** Stripe telling us twice about the SAME payment is not a second charge. */
+    public function test_a_repeat_of_the_same_payment_does_not_alert(): void
+    {
+        [$invoice, $event] = $this->liveCharge();
+        $this->sendEvent($event)->assertOk();
+        $event['id'] = 'evt_second_delivery';
+        $this->sendEvent($event)->assertOk();
+
+        $this->assertSame('paid', $invoice->fresh()->status);
+        $this->assertSame(0, \App\Models\RiskAlert::count());
+    }
+
+    /** Test cards move no money, so nobody is woken for them. */
+    public function test_a_test_card_never_alerts(): void
+    {
+        [, $event] = $this->liveCharge(['amount_total' => 2000]);
+        $event['livemode'] = false;
+
+        $this->sendEvent($event)->assertOk();
+
+        $this->assertSame(0, \App\Models\RiskAlert::count());
+    }
 }
