@@ -1,11 +1,14 @@
 @php
   use App\Support\MailFormat as F;
   use App\Mail\PaymentReminder as R;
-  $paused = $stage === R::STAGE_PAUSED;
+  $late = $stage === R::STAGE_PAUSED;
+  // A disconnected account has no trading to pause, or to switch back on.
+  $gone = $disconnected ?? false;
+  $paused = $late && ! $gone;
 @endphp
 @extends('emails.layout', [
   'title' => 'Invoice reminder',
-  'kicker' => $paused ? 'Trading paused' : 'Payment reminder',
+  'kicker' => $paused ? 'Trading paused' : ($late ? 'Invoice overdue' : 'Payment reminder'),
   'preheader' => $paused
       ? 'Your invoice is unpaid, so trading on your account is paused. Paying switches it back on.'
       : 'Your '.$period.' invoice of '.F::money($amount).' is still open.',
@@ -26,8 +29,20 @@
     </h1>
     <p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#374151;">
       Hi {{ $name }}, we have not received payment for your {{ $period }} invoice yet.
+      @if ($gone)
+        Please pay it by <strong style="color:#111827;">{{ $pauseDate }}</strong>.
+      @else
       To keep the bots trading on your account, please pay it before
       <strong style="color:#111827;">{{ $pauseDate }}</strong> — after that, trading pauses until it is settled.
+      @endif
+    </p>
+  @elseif ($gone)
+    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;font-weight:800;letter-spacing:-0.02em;color:#b91c1c;">
+      Your invoice is overdue
+    </h1>
+    <p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#374151;">
+      Hi {{ $name }}, your {{ $period }} invoice is still unpaid. It is for the time your exchange account was
+      connected to Pixel Alpha. Once it is paid, you can connect an exchange account again.
     </p>
   @else
     <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;font-weight:800;letter-spacing:-0.02em;color:#b91c1c;">
@@ -46,7 +61,7 @@
   @include('emails.partials.facts', ['rows' => [
       ['Amount due', F::money($amount), ['strong' => true]],
       ['Issued', $issuedOn],
-      [$paused ? 'Paused since' : 'Trading pauses on', $pauseDate, $stage === R::STAGE_GENTLE ? [] : ['color' => '#b91c1c', 'strong' => true]],
+      [$gone ? 'Due by' : ($paused ? 'Paused since' : 'Trading pauses on'), $pauseDate, $stage === R::STAGE_GENTLE ? [] : ['color' => '#b91c1c', 'strong' => true]],
       ['Invoice', '#'.$invoiceId, ['mono' => true]],
   ]])
 

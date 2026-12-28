@@ -67,8 +67,11 @@ class InvoiceMonthBoundaryTest extends EngineTestCase
         $this->assertSame('2026-06', $invoice->month_year);
         $this->assertEqualsWithDelta(500, (float) $invoice->realized_pnl, 0.01, 'June trade only');
         $this->assertEqualsWithDelta(100, (float) $invoice->total_fee, 0.01);
-        // Due on the 8th of the month after the period, never a month later.
-        $this->assertSame('2026-07-04', $invoice->due_date->toDateString());
+        // The 4th of the month AFTER the period, never a month later. This bill
+        // is made after that 4th, so it leaves 3 days from today instead.
+        $figures = app(InvoiceService::class)->computeForAccount($account, '2026-06', self::RATES);
+        $this->assertSame('2026-07-04', $figures['due_date']);
+        $this->assertSame('2026-08-03', $invoice->due_date->toDateString());
     }
 
     /** February is the sharpest edge: no 29th, 30th or 31st in a common year. */

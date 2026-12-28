@@ -65,6 +65,7 @@ class InvoiceNotifier
             amount: round((float) $invoice->total_fee, 2),
             issuedOn: $this->day($invoice->created_at),
             pauseDate: $this->day($invoice->due_date),
+            disconnected: (bool) $invoice->account?->trashed(),
         ));
     }
 

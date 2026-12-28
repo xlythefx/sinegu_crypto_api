@@ -115,7 +115,8 @@ class AdminInvoiceController extends Controller
     /**
      * POST /api/admin/invoices/generate
      * Generate invoice(s) for a month from an account's closed P&L. Target a
-     * single account (`account_id`) or every account of a user (`uni_id`).
+     * single account (`account_id`, a disconnected one included) or every
+     * connected account of a user (`uni_id`).
      */
     public function generate(Request $request): JsonResponse
     {
@@ -149,7 +150,10 @@ class AdminInvoiceController extends Controller
 
         // Resolve target accounts.
         if (! empty($validated['account_id'])) {
-            $accounts = BinanceAccount::where('id', $validated['account_id'])->get();
+            // Named one by one, so a disconnected account may be billed: its
+            // balance and transfers both stopped at the disconnect, so the
+            // month is still measured on figures that belong together.
+            $accounts = BinanceAccount::withTrashed()->where('id', $validated['account_id'])->get();
         } else {
             $accounts = BinanceAccount::where('uni_id', $validated['uni_id'])
                 ->when(! ($validated['invoice_demo'] ?? true), fn ($q) => $q->where('demo', 0))
@@ -215,15 +219,8 @@ class AdminInvoiceController extends Controller
         ]);
         $sandbox = (bool) ($validated['sandbox'] ?? false);
 
-        $account = BinanceAccount::find($validated['account_id']);
-        if (! $account) {
-            // exists: passes a soft-deleted row; a disconnected account is not billed by hand.
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ACCOUNT_DISCONNECTED',
-                'message' => 'That account is disconnected.',
-            ], 422);
-        }
+        // A disconnected account can still owe for a month it traded in.
+        $account = BinanceAccount::withTrashed()->findOrFail($validated['account_id']);
 
         try {
             $invoice = $this->invoices->generateManual($account, $validated['month_year'], (float) $validated['amount'], 'binance', $sandbox);

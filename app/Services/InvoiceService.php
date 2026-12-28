@@ -107,6 +107,13 @@ class InvoiceService
             $attributes['status'] = $attributes['total_fee'] > 0 ? 'pending' : 'paid';
         }
 
+        // A bill made late, for a month whose 4th has passed, leaves 3 days to
+        // pay instead of being born overdue (the user, 2026-12-29). One that
+        // was already owed keeps its date: making it again is no extension.
+        $attributes['due_date'] = $existing && $existing->feeCents() > 0 && $existing->due_date
+            ? $existing->due_date->toDateString()
+            : self::manualDueDate($monthYear)->toDateString();
+
         $invoice = Invoice::updateOrCreate($key, $attributes);
         if ($existing) {
             $this->releasePause($existing);
@@ -182,7 +189,7 @@ class InvoiceService
         return $invoice;
     }
 
-    /** See generateManual: the billing 4th, or today + 3 once it has passed. */
+    /** When a bill made TODAY for that month is due: the billing 4th, or today + 3 once it has passed. */
     public static function manualDueDate(string $monthYear): Carbon
     {
         $fourth = Carbon::createFromFormat('!Y-m', $monthYear)->addMonthNoOverflow()->startOfMonth()->addDays(3);

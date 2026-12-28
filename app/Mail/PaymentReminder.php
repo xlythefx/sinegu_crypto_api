@@ -34,6 +34,8 @@ class PaymentReminder extends PixelMail
         public string $issuedOn,
         /** The day trading pauses if still unpaid, formatted. */
         public string $pauseDate,
+        /** The billed account is disconnected: nothing trades, so nothing pauses. */
+        public bool $disconnected = false,
     ) {
     }
 
@@ -41,8 +43,10 @@ class PaymentReminder extends PixelMail
     {
         return new Envelope(subject: $this->subjectLine(match ($this->stage) {
             self::STAGE_GENTLE => "Reminder: your {$this->period} invoice is waiting",
-            self::STAGE_FIRM => "Your {$this->period} invoice is still unpaid — trading pauses on {$this->pauseDate}",
-            default => 'Trading on your account is paused — invoice unpaid',
+            self::STAGE_FIRM => $this->disconnected
+                ? "Your {$this->period} invoice is still unpaid — due on {$this->pauseDate}"
+                : "Your {$this->period} invoice is still unpaid — trading pauses on {$this->pauseDate}",
+            default => $this->disconnected ? "Your {$this->period} invoice is overdue" : 'Trading on your account is paused — invoice unpaid',
         }));
     }
 
