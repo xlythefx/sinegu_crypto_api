@@ -359,6 +359,24 @@ class TronWatcher
             return 'unmatched';
         }
 
+        // The fee was changed after this customer was shown the amount, and
+        // what they sent does not cover the new one: a person decides
+        // (2026-12-28). It used to be marked paid at the NEW fee. A paid
+        // invoice is left to attribute(), which files it as "already paid".
+        if (! ($invoice->isPaid() && $invoice->feeCents() > 0)) {
+            $decimals = (int) $t['decimals'];
+            $owed = TronUnits::centsToUnits($invoice->feeCents(), $decimals);
+            if (! $this->insideBand($units, $owed, $decimals)) {
+                $this->intents->supersede($intent);
+                $this->recordUnmatched($transfer, $t, 'amount_mismatch', sprintf(
+                    'Received %s %s for invoice #%d at its old amount; it now asks for %s. Left for a person to place.',
+                    $amount, $t['asset'], $invoice->id, TronUnits::format($owed, $decimals),
+                ));
+
+                return 'unmatched';
+            }
+        }
+
         // Conditional claim: the scheduled run and a hand-run command can be
         // here at the same instant, and only one of them may consume the intent.
         if (! $this->intents->claim($intent, $transfer->tx_hash, $units)) {

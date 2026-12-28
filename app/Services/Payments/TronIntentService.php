@@ -88,7 +88,7 @@ class TronIntentService
      * between our read and this write, and a settled intent must keep its
      * settled status and tx_hash.
      */
-    private function supersede(PaymentIntent $intent): void
+    public function supersede(PaymentIntent $intent): void
     {
         PaymentIntent::whereKey($intent->getKey())
             ->where('status', PaymentIntent::STATUS_OPEN)

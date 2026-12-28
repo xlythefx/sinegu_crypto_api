@@ -547,6 +547,41 @@ class TronWatcherTest extends PaymentTestCase
         $this->assertSame(TronIntentService::STATUS_SUPERSEDED, $suggestions[0]['intent_status']);
     }
 
+    /**
+     * The same, when the customer never reopened the pay sheet, so their
+     * reservation is still OPEN at the old figure (2026-12-28: a fee raised
+     * from 12.34 to 90 was marked paid, with 90 recorded, for 12.34 USDT).
+     */
+    public function test_an_open_reservation_at_an_old_fee_does_not_settle_the_new_one(): void
+    {
+        $this->makeIntent($this->invoice);
+        $this->invoice->forceFill(['total_fee' => 90])->save();
+
+        $this->fakeTron([$this->tronPage([$this->tronItem(['value' => '12340000'])])]);
+        $this->scan()->assertSuccessful();
+
+        $invoice = $this->invoice->fresh();
+        $this->assertSame('pending', $invoice->status);
+        $this->assertNull($invoice->paid_amount);
+        $transfer = TronTransfer::firstOrFail();
+        $this->assertSame(TronTransfer::STATUS_UNMATCHED, $transfer->status);
+        $this->assertSame(TronIntentService::STATUS_SUPERSEDED, PaymentIntent::firstOrFail()->status);
+        $this->assertSame($this->invoice->id, app(TronWatcher::class)->suggestionsFor($transfer)[0]['invoice_id']);
+        $this->assertSame('amount_mismatch', PaymentEvent::where('provider', 'tron')->firstOrFail()->outcome);
+    }
+
+    /** A change small enough that the money still covers the new fee settles as before. */
+    public function test_an_old_reservation_still_settles_when_the_amount_covers_the_new_fee(): void
+    {
+        $this->makeIntent($this->invoice);
+        $this->invoice->forceFill(['total_fee' => 12.50])->save();
+
+        $this->fakeTron([$this->tronPage([$this->tronItem(['value' => '12340000'])])]);
+        $this->scan()->assertSuccessful();
+
+        $this->assertSame('paid', $this->invoice->fresh()->status);
+    }
+
     // ---- failure ---------------------------------------------------------
 
     public function test_an_unreachable_trongrid_is_reported_without_failing_the_command(): void
