@@ -35,6 +35,7 @@ abstract class ExchangeAccount extends Model
         'currency_type',
         'demo',
         'enabled',
+        'switched_off_at',
         'key_status',
         'key_error_code',
         'key_error_reason',
@@ -43,8 +44,8 @@ abstract class ExchangeAccount extends Model
         'key_checked_at',
     ];
 
-    /** Never serialize the API secret back to clients. */
-    protected $hidden = ['secret_key'];
+    /** Never serialize the API secret back to clients; the mark is the team's. */
+    protected $hidden = ['secret_key', 'switched_off_at'];
 
     /** The exchange refuses these credentials from our server. */
     public const KEY_BLOCKED = 'blocked';

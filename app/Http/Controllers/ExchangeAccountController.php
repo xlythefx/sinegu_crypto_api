@@ -231,13 +231,20 @@ class ExchangeAccountController extends Controller
             'uni_id' => $request->user()->uni_id,
         ];
 
+        // Switched off by the team stays off (2026-12-28): connecting again,
+        // with the same key or a new one, is not a way to switch it back on.
+        // Only an admin is (AdminApiKeyController::update). An account that was
+        // off for a bill since paid, or a lifted suspension, carries no mark.
+        $offSince = $schema->accountQuery()->withTrashed()
+            ->where('uni_id', $request->user()->uni_id)->max('switched_off_at');
+        $fields += ['enabled' => $offSince === null, 'switched_off_at' => $offSince];
+
         if ($revivable) {
-            // New credentials, new label, trading again — and the key verdict
+            // New credentials, new label — and the key verdict
             // is reset, because whatever the exchange said before the
             // disconnect says nothing about the key being pasted now. The next
             // poller tick settles it for real.
             $revivable->fill($fields + [
-                'enabled' => true,
                 'key_status' => ExchangeAccount::KEY_OK,
                 'key_error_code' => null,
                 'key_error_reason' => null,
@@ -260,14 +267,13 @@ class ExchangeAccountController extends Controller
         $this->engineCache->refreshAccounts();
         // A live account is what earns the Discord "Trader" role (demo does not).
         $this->discordRoles->syncUser($request->user());
-        $this->announceConnect($request->user(), $label, $demo, $account);
+        $this->announceConnect($request->user(), $label, $demo, $account, $offSince !== null);
 
         return response()->json([
             'success' => true,
             'reconnected' => $revivable !== null,
-            'message' => $revivable
-                ? "{$label} account reconnected"
-                : "{$label} account connected",
+            'message' => "{$label} account ".($revivable ? 'reconnected' : 'connected')
+                .($offSince === null ? '' : '. Trading is switched off by our team: contact support to switch it back on.'),
             // refresh() picks up DB defaults (currency_type, enabled, created_at)
             'account' => $this->present($account->refresh(), $exchange),
         ], 201);
@@ -426,7 +432,7 @@ class ExchangeAccountController extends Controller
      * Customers only — a staff member's test account is not news. Best-effort
      * like every team notice: the connected account is the fact.
      */
-    private function announceConnect(UserCredential $user, string $label, bool $demo, ExchangeAccount $account): void
+    private function announceConnect(UserCredential $user, string $label, bool $demo, ExchangeAccount $account, bool $stillOff): void
     {
         if ($user->type !== 'user') {
             return;
@@ -444,6 +450,7 @@ class ExchangeAccountController extends Controller
                 mode: $demo ? 'Demo' : 'Live',
                 balance: $account->balance === null ? null : (float) $account->balance,
                 connectedAt: now()->utc()->format('d M Y, H:i').' UTC',
+                stillOff: $stillOff,
             ));
         } catch (Throwable $e) {
             Log::warning('ExchangeAccountController: exchange-connected notice failed to send.', [

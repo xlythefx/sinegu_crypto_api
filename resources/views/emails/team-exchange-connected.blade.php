@@ -11,12 +11,22 @@
   </h1>
 
   <p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#374151;">
-    @if ($mode === 'Demo')
+    @if ($stillOff)
+      The account was connected, but it does not trade.
+    @elseif ($mode === 'Demo')
       A demo (test-money) account was connected. It trades on the exchange's test network and is never invoiced.
     @else
       A live account was connected. It starts receiving trades once its deposit reaches the minimum.
     @endif
   </p>
+
+  @if ($stillOff)
+    <p style="margin:0 0 20px;padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;font-size:14px;line-height:1.7;color:#92400e;">
+      <strong>Trading is still OFF.</strong> This customer's account was switched off by hand by the team, and connecting
+      again does not switch it on. If they should trade, switch the account on in
+      <a href="{{ $keysUrl }}" style="color:#92400e;">API Keys</a>.
+    </p>
+  @endif
 
   @include('emails.partials.facts', ['rows' => [
       ['Customer', $name, ['strong' => true]],

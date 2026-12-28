@@ -174,6 +174,11 @@ class AdminApiKeyController extends Controller
             // later must not undo it (InvoiceService::billingPaused).
             Invoice::where('exchange', $exchange)->where('account_id', $account->id)
                 ->where('status', '!=', 'paid')->update(['paused_account' => false]);
+            // The mark a reconnect reads (ExchangeAccountController::store).
+            // Switching on lifts it from every key this owner ever had here.
+            $validated['enabled']
+                ? $schema->accountQuery()->withTrashed()->where('uni_id', $account->uni_id)->update(['switched_off_at' => null])
+                : $schema->accountQuery()->withTrashed()->whereKey($account->id)->update(['switched_off_at' => now()]);
             $this->engineCache->refreshAccounts();
         }
 
