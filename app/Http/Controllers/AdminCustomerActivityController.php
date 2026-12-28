@@ -122,6 +122,8 @@ class AdminCustomerActivityController extends Controller
                             'feed' => $log->feed,
                             'action' => $log->action,
                             'ticker' => $log->ticker,
+                            // The alert's strategy, as the engine named it.
+                            'strategy' => $log->strategy,
                             'account' => $d['account'] ?? null,
                             'status' => $status,
                             'reason' => $reason,

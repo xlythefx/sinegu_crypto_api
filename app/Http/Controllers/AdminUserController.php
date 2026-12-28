@@ -9,6 +9,7 @@ use App\Models\Invoice;
 use App\Models\ReferralTracking;
 use App\Models\UserCredential;
 use App\Services\Admin\AdminAudit;
+use App\Services\Admin\UserScoreboard;
 use App\Services\Discord\DiscordRoleSync;
 use App\Services\EngineCache;
 use App\Services\InvoiceService;
@@ -358,6 +359,44 @@ class AdminUserController extends Controller
     }
 
     /**
+     * GET /api/admin/users/{uniId}/scoreboard?exchange=&from=&to=
+     * The user page's first screen: the closed trades in view by strategy and
+     * coin, what is open now and which strategy opened it, and the coins set
+     * up but not traded yet (App\Services\Admin\UserScoreboard). STAFF group:
+     * a collaborator gets the closed-trade figures and nothing about open
+     * positions, which they may not read anywhere else either.
+     *
+     * `from` / `to` are inclusive UTC close dates; anything unreadable is
+     * ignored, like the analytics filters.
+     */
+    public function scoreboard(Request $request, string $uniId, UserScoreboard $scoreboard): JsonResponse
+    {
+        if (! UserCredential::whereKey($uniId)->exists()) {
+            return $this->userNotFound();
+        }
+
+        $exchange = $this->exchangeScope($request);
+        if ($exchange instanceof JsonResponse) {
+            return $exchange;
+        }
+
+        $date = fn (mixed $raw): ?string => is_string($raw) && preg_match('/^\d{4}-\d{2}-\d{2}$/', trim($raw)) === 1
+            ? trim($raw)
+            : null;
+
+        return response()->json([
+            'success' => true,
+            'scoreboard' => $scoreboard->build(
+                $uniId,
+                $exchange,
+                $date($request->query('from')),
+                $date($request->query('to')),
+                EnsureStaff::isLimited($request),
+            ),
+        ]);
+    }
+
+    /**
      * GET /api/admin/users/{uniId}/daily-pnl?exchange=
      * Days map — identical shape to GET /admin/daily-pnl so the frontend
      * reuses its DailyPnlMap type.
@@ -428,10 +467,15 @@ class AdminUserController extends Controller
                 ->leftJoin("{$schema->accountsTable} as a", 'p.api_key', '=', 'a.api_key')
                 ->where('p.uni_id', $uniId)
                 ->get([
-                    'p.id', 'a.id as account_id', 'a.name as account_name',
+                    'p.id', 'p.api_key', 'a.id as account_id', 'a.name as account_name',
                     'a.balance as account_balance', 'p.symbol', 'p.position_side',
                     'p.position_amt', 'p.entry_price', 'p.mark_price', 'p.unrealized_profit',
-                ]);
+                ])
+                ->each(fn ($p) => $p->exchange = $ex);
+            // Which strategy opened each one (its entry tag): until 2026-12-28
+            // an open position named no strategy, so a coin with no closed
+            // trade yet showed under none.
+            $openedBy = UserStatsService::openStrategyTags($open);
 
             $past = DB::table("{$schema->pastPositions} as t")
                 ->leftJoin("{$schema->accountsTable} as a", 't.api_key', '=', 'a.api_key')
@@ -456,6 +500,7 @@ class AdminUserController extends Controller
                 'price' => round((float) ($p->mark_price ?? $p->entry_price ?? 0), 8),
                 'entry_price' => $p->entry_price === null ? null : round((float) $p->entry_price, 8),
                 'unrealized_pnl' => round((float) ($p->unrealized_profit ?? 0), 2),
+                'strategy' => $openedBy[UserStatsService::openSlot($p)] ?? null,
                 'broker' => $broker,
             ]));
 

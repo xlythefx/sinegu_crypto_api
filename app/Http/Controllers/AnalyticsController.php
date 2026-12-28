@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\UserCredential;
+use App\Services\Analytics\StrategyBreakdown;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\DailyReturnStore;
 use App\Services\Returns\ReturnCalculator;
@@ -14,9 +15,6 @@ use Illuminate\Support\Collection;
 
 class AnalyticsController extends Controller
 {
-    /** Bucket label for closed trades that carry no strategy tag. */
-    private const UNTAGGED = 'Untagged';
-
     /** Transfers counted in the Capital Flow card's dollar totals; anything
      *  else (a BNB fee top-up) is listed in its own coin and left out. */
 
@@ -386,16 +384,9 @@ class AnalyticsController extends Controller
     }
 
     /**
-     * One entry per strategy in view (2026-12-22, the admin's "Strategies"
-     * sub-page): its money, win / loss figures and its return %.
-     *
-     * The % is the one every screen uses (ReturnCalculator, "one return %
-     * everywhere"): the strategy's trades' share of each UTC day, the days
-     * added — exactly what the page reads with that strategy's chip picked.
-     * The money is still every trade's (balances walk everything), so the
-     * strategies' %s add up to the page's Total Return, to the rounding of
-     * each day to 2 dp. Plain keys are before fees, `*_net` after, like
-     * `by_symbol`. Sorted by P&L after fees, best first.
+     * One row per strategy among the trades in view — the admin's
+     * "Strategies" sub-page. App\Services\Analytics\StrategyBreakdown is
+     * the one definition, shared with the user page's scoreboard.
      *
      * @param  Collection  $past  the trades in view (dates + chips)
      * @param  callable(object): bool  $passesChips
@@ -410,51 +401,7 @@ class AnalyticsController extends Controller
         ?string $from,
         ?string $to,
     ): array {
-        $out = [];
-        foreach ($past->groupBy(fn ($p) => $this->strategyKey($p->strategy)) as $key => $rows) {
-            $key = (string) $key;
-            $keep = fn ($t) => $passesChips($t)
-                && $this->strategyKey($t->strategy) === $key
-                && $this->withinRange((string) $t->closed_at, $from, $to);
-            $days = ReturnCalculator::days($everyTrade, $transactions, $accounts, $keep);
-            $period = ReturnCalculator::period($days);
-            $pcts = array_column($days, 'pct');
-            $pctsGross = array_column($days, 'pct_gross');
-            $measured = fn (array $p) => array_filter($p, fn ($v) => $v !== null) !== [];
-            $gross = UserStatsService::tradeRatios($rows, 'pnl_gross');
-            $net = UserStatsService::tradeRatios($rows, 'pnl_net');
-
-            $out[] = [
-                'strategy' => $key,
-                'trades' => $rows->count(),
-                'realized_pnl' => round((float) $rows->sum('pnl_gross'), 2),
-                'realized_pnl_net' => round((float) $rows->sum('pnl_net'), 2),
-                'fees' => round((float) $rows->sum('pnl_fee'), 2),
-                'return_pct' => $period['pct_gross'],
-                'return_pct_net' => $period['pct'],
-                // Days with no balance on record: skipped, never read as 0%.
-                'unmeasured_days' => $period['unmeasured'],
-                'max_drawdown_pct' => $measured($pctsGross) ? ReturnCalculator::maxDrawdown($pctsGross) : null,
-                'max_drawdown_pct_net' => $measured($pcts) ? ReturnCalculator::maxDrawdown($pcts) : null,
-                'win_rate' => $gross['win_rate'],
-                'win_rate_net' => $net['win_rate'],
-                'profit_factor' => $gross['profit_factor'],
-                'profit_factor_net' => $net['profit_factor'],
-                'first_close' => (string) $rows->min('closed_at'),
-                'last_close' => (string) $rows->max('closed_at'),
-                // The days as they add up, for the row's small curve.
-                'days' => array_map(fn (string $date, array $d) => [
-                    'date' => $date,
-                    'pct' => $d['pct'],
-                    'pct_gross' => $d['pct_gross'],
-                    'pnl' => $d['pnl'],
-                    'pnl_gross' => $d['pnl_gross'],
-                ], array_keys($days), array_values($days)),
-            ];
-        }
-        usort($out, fn ($a, $b) => $b['realized_pnl_net'] <=> $a['realized_pnl_net']);
-
-        return $out;
+        return StrategyBreakdown::rows($past, $everyTrade, $transactions, $accounts, $passesChips, $from, $to);
     }
 
     /**
@@ -596,16 +543,12 @@ class AnalyticsController extends Controller
     /** Untagged trades still need a chip, or they could never be filtered. */
     private function strategyKey(?string $raw): string
     {
-        $key = trim((string) $raw);
-
-        return $key === '' ? self::UNTAGGED : $key;
+        return StrategyBreakdown::key($raw);
     }
 
     /** Inclusive on both ends, compared on the close DATE only. */
     private function withinRange(string $closedAt, ?string $from, ?string $to): bool
     {
-        $day = substr($closedAt, 0, 10);
-
-        return ($from === null || $day >= $from) && ($to === null || $day <= $to);
+        return StrategyBreakdown::withinRange($closedAt, $from, $to);
     }
 }

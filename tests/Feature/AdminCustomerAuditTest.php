@@ -222,6 +222,7 @@ class AdminCustomerAuditTest extends PaymentTestCase
 
         $this->assertCount(1, $res->json('signals'));
         $this->assertSame('skipped', $res->json('signals.0.status'));
+        $this->assertSame('ABCD-v1', $res->json('signals.0.strategy'));
         $this->assertSame('Deposit below the minimum', $res->json('signals.0.reason.label'));
         $this->assertSame(1, $res->json('last_7_days.skipped'));
     }

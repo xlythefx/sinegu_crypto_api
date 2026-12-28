@@ -741,28 +741,54 @@ class UserStatsService
                 $out[self::coinKey($t->symbol)] = $name;
             }
         }
-        if ($openRows->isEmpty()) {
-            return $out;
+        foreach (self::openStrategyTags($openRows) as $slot => $name) {
+            $out[explode('|', $slot)[2]] = $name;
         }
 
-        $slot = fn (object $r): string => implode('|', [
-            $r->exchange, $r->api_key, self::coinKey($r->symbol), strtoupper((string) $r->position_side),
-        ]);
-        $open = $openRows->mapWithKeys(fn ($r) => [$slot($r) => true]);
+        return $out;
+    }
+
+    /**
+     * Which strategy opened each position that is open NOW: the entry tag the
+     * engine wrote (`open_strategies`) for the same account, coin and side.
+     * A tag counts only beside its own open position, since one can outlive a
+     * position that was closed outside the bot. A position with no tag (or a
+     * tag with no strategy) is simply absent.
+     *
+     * @param  Collection  $openRows  open positions stamped `exchange`, with `api_key`, `symbol`, `position_side`
+     * @return array<string, string> {@see openSlot} => strategy
+     */
+    public static function openStrategyTags(Collection $openRows): array
+    {
+        if ($openRows->isEmpty()) {
+            return [];
+        }
+
+        $open = $openRows->mapWithKeys(fn ($r) => [self::openSlot($r) => true]);
         $tags = DB::table('open_strategies')
             ->whereIn('api_key', $openRows->pluck('api_key')->unique()->all())
             ->whereNotNull('strategy')
             ->orderBy('created_at')
             ->orderBy('id')
             ->get(['exchange', 'api_key', 'symbol', 'position_side', 'strategy']);
+        $out = [];
         foreach ($tags as $tag) {
             $name = trim((string) $tag->strategy);
-            if ($name !== '' && isset($open[$slot($tag)])) {
-                $out[self::coinKey($tag->symbol)] = $name;
+            $slot = self::openSlot($tag);
+            if ($name !== '' && isset($open[$slot])) {
+                $out[$slot] = $name;
             }
         }
 
         return $out;
+    }
+
+    /** One open position's place: exchange | account key | coin | side. */
+    public static function openSlot(object $row): string
+    {
+        return implode('|', [
+            $row->exchange ?? 'binance', $row->api_key, self::coinKey($row->symbol), strtoupper((string) $row->position_side),
+        ]);
     }
 
     /**

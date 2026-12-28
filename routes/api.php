@@ -277,6 +277,7 @@ Route::middleware(['auth:sanctum', 'account.active', 'email.verified'])->group(f
         Route::get('/users/{uniId}', [AdminUserController::class, 'show']);
         Route::get('/users/{uniId}/summary', [AdminUserController::class, 'summary']);
         Route::get('/users/{uniId}/daily-pnl', [AdminUserController::class, 'dailyPnl']);
+        Route::get('/users/{uniId}/scoreboard', [AdminUserController::class, 'scoreboard']);
         Route::get('/users/{uniId}/analytics', [AnalyticsController::class, 'forUser']);
         // Sign-up details: sources, handles, register + login fingerprints.
         // Every staff role, IP included (owner, 2026-10-14).

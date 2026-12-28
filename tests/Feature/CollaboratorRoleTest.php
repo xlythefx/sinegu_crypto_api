@@ -81,6 +81,7 @@ class CollaboratorRoleTest extends EngineTestCase
             "/api/admin/users/{$this->customer}",
             "/api/admin/users/{$this->customer}/summary",
             "/api/admin/users/{$this->customer}/daily-pnl",
+            "/api/admin/users/{$this->customer}/scoreboard",
             "/api/admin/users/{$this->customer}/analytics",
             '/api/admin/strategies',
             '/api/admin/strategies?scope=master',

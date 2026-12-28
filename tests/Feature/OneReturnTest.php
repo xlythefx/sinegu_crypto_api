@@ -112,6 +112,13 @@ class OneReturnTest extends EngineTestCase
             ->assertOk()->json('analytics');
         $this->assertEquals(1.98, self::sumDays($adminView['daily_returns']));
 
+        // The user page's scoreboard (2026-12-28): its total, and its
+        // strategies added up (every close here is untagged, so one row).
+        $board = $this->getJson("/api/admin/users/{$user}/scoreboard?exchange=binance", $this->headersFor($admin))
+            ->assertOk()->json('scoreboard');
+        $this->assertEquals(1.98, $board['totals']['return_pct_net']);
+        $this->assertEquals(1.98, round(array_sum(array_column($board['strategies'], 'return_pct_net')), 2));
+
         $earnings = $this->getJson('/api/admin/insights/monthly-earnings?exchange=binance', $this->headersFor($admin))
             ->assertOk()->json('rows');
         $this->assertEquals(1.98, collect($earnings)->firstWhere('name', 'Cara Sample')['months']['2026-11']['pct']);
@@ -126,6 +133,11 @@ class OneReturnTest extends EngineTestCase
 
         $analyticsAll = $this->getJson('/api/analytics', $this->headersFor($user))->assertOk()->json('analytics');
         $this->assertEquals(1.73, self::sumDays($analyticsAll['daily_returns']));
+
+        $boardAll = $this->getJson("/api/admin/users/{$user}/scoreboard", $this->headersFor($admin))
+            ->assertOk()->json('scoreboard');
+        $this->assertEquals(1.73, $boardAll['totals']['return_pct_net']);
+        $this->assertEquals(1.73, round(array_sum(array_column($boardAll['strategies'], 'return_pct_net')), 2));
 
         $earningsAll = $this->getJson('/api/admin/insights/monthly-earnings', $this->headersFor($admin))
             ->assertOk()->json('rows');
