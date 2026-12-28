@@ -318,11 +318,15 @@ class Invoice extends Model
             'unrealized_pnl' => round($unrealized, 2),
             'fee_realized' => round($feeRealized, 2),
             'fee_unrealized' => round($feeUnrealized, 2),
-            // Small fees from earlier months included in this total, and what
-            // this month passed on because it was under the minimum bill
-            // (InvoiceService::withMinimum). Null = none.
-            'carried_in' => $this->carriedBilled() > 0 ? round($this->carriedBilled(), 2) : null,
+            // Small fees from earlier months added to this month's own, and what
+            // moved on to the next bill because the two were under the minimum
+            // (InvoiceService::withMinimum): fees + in − out = total_fee. A
+            // typed fee has no `in`: what waits is not part of it. Null = none.
+            'carried_in' => $manual || $this->carried_in === null ? null : round($f($this->carried_in), 2),
             'carried_out' => $this->carried_out === null ? null : round($f($this->carried_out), 2),
+            // The smallest bill sent today, so the pages never state a rule
+            // that has been switched off. Null = every amount is billed.
+            'minimum_bill' => ((float) config('payments.min_invoice_usd', 0)) ?: null,
             'deposit_amount' => round($deposit, 2),
             // Net money added (+) or taken out (−) during the month. It moves
             // the high-water mark with it and is never billed as profit, so a

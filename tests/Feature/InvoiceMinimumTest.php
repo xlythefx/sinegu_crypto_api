@@ -177,6 +177,17 @@ class InvoiceMinimumTest extends EngineTestCase
         $this->assertSame(8.0, $dec['fee_realized']);
         $this->assertSame(2.0, $dec['carried_in']);
         $this->assertNull($dec['carried_out']);
+        $this->assertEquals(5, $dec['minimum_bill']);
+
+        // A second small month states both halves: 1.00 + 0 waiting is a new start…
+        $jan = $this->bill($this->month($a, '2027-01', 5), '2027-01')->toApiArray('x', false);
+        $feb = $this->bill($this->month($a, '2027-02', 5), '2027-02')->toApiArray('x', false);
+        $this->assertSame([null, 1.0], [$jan['carried_in'], $jan['carried_out']]);
+        // …and 1.00 + 1.00 waiting moves on together.
+        $this->assertSame([1.0, 2.0], [$feb['carried_in'], $feb['carried_out']]);
+
+        config(['payments.min_invoice_usd' => 0]);
+        $this->assertNull(Invoice::first()->toApiArray('x', true)['minimum_bill']);
     }
 
     /** The rows of the "invoice ready" email must add up to its total. */
