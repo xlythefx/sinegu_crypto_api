@@ -22,6 +22,8 @@ class PaymentReceived extends PixelMail
         /** The on-chain transaction id or provider reference. */
         public string $reference,
         public bool $wasPaused = false,
+        /** 'team' | 'owing' | null — why trading is off although this is paid (PaymentNotifier::paid). */
+        public ?string $stillOff = null,
     ) {
     }
 

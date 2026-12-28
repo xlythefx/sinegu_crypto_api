@@ -130,7 +130,7 @@ class StripeWebhookTest extends PaymentTestCase
     {
         $user = $this->makeUser();
         $accountId = $this->makeAccount($user, ['enabled' => 0]);
-        $invoice = $this->makeInvoice($accountId, $user);
+        $invoice = $this->makeInvoice($accountId, $user, ['status' => 'overdue', 'paused_account' => true]);
 
         $this->sendEvent($this->stripeEvent([
             'id' => 'cs_test_settle',

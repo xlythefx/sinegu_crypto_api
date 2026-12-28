@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\GuardsEngineExchange;
 use App\Models\ExchangeAccount;
+use App\Models\Invoice;
 use App\Services\Discord\DiscordRoleSync;
 use App\Services\EngineCache;
 use App\Services\Exchanges\ExchangeSchema;
@@ -169,6 +170,10 @@ class AdminApiKeyController extends Controller
         // Only an enabled-flag change alters who the fan-out reaches; a rename
         // is a label, so it does not deserve a cache invalidation.
         if (array_key_exists('enabled', $validated) && (bool) $validated['enabled'] !== $wasEnabled) {
+            // From here on the switch is the admin's: a payment that arrives
+            // later must not undo it (InvoiceService::billingPaused).
+            Invoice::where('exchange', $exchange)->where('account_id', $account->id)
+                ->where('status', '!=', 'paid')->update(['paused_account' => false]);
             $this->engineCache->refreshAccounts();
         }
 

@@ -14,6 +14,13 @@
     We have received your payment for {{ $period }}. Your invoice is settled — there is nothing else you need to do.
     @if ($wasPaused)
       <strong style="color:#15803d;">Trading on your account is switched back on.</strong>
+    @elseif ($stillOff === 'owing')
+      <strong style="color:#b45309;">Trading stays paused until your other overdue invoice is paid.</strong>
+    @elseif ($stillOff === 'team')
+      <strong style="color:#b45309;">Trading on your account is currently switched off by our team.</strong>
+      This payment does not change that. If you have a question about it, write to
+      <a href="mailto:support@pixel-alpha.com" style="color:#b8862a;">support@pixel-alpha.com</a>
+      or <a href="https://t.me/pixel_alpha_support" style="color:#b8862a;">@pixel_alpha_support</a> on Telegram.
     @endif
   </p>
 

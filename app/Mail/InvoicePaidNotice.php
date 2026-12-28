@@ -18,13 +18,18 @@ class InvoicePaidNotice extends PixelMail
         public string $method,
         public string $reference,
         public string $paidAt,
+        /** This payment ended the billing pause. */
+        public bool $wasPaused = false,
+        /** 'team' | 'owing' | null — why the account is off although it is paid (PaymentNotifier::paid). */
+        public ?string $stillOff = null,
     ) {
     }
 
     public function envelope(): Envelope
     {
         return new Envelope(subject: $this->subjectLine(
-            "Paid: {$this->name} — \$".number_format($this->amount, 2)." ({$this->period})"
+            ($this->stillOff === 'team' ? 'Paid, but trading is still OFF: ' : 'Paid: ')
+            ."{$this->name} — \$".number_format($this->amount, 2)." ({$this->period})"
         ));
     }
 
@@ -32,6 +37,7 @@ class InvoicePaidNotice extends PixelMail
     {
         return new Content(view: 'emails.team-invoice-paid', with: [
             'invoicesUrl' => self::siteUrl('/admin/invoices'),
+            'keysUrl' => self::siteUrl('/admin/api-keys'),
             'userUrl' => self::siteUrl('/admin/users/'.$this->uniId),
         ]);
     }

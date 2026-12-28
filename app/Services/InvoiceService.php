@@ -391,21 +391,15 @@ class InvoiceService
      */
     public function releasePause(Invoice $was): bool
     {
-        // paused_account === false: the pause found it already switched off
-        // (an admin did that), so it is not ours to switch on.
-        if (! in_array($was->status, ['overdue', 'failed'], true) || $was->paused_account === false) {
+        // Switched off by an admin, not by the pause: not ours to switch on.
+        if (! self::billingPaused($was)) {
             return false;
         }
         $exchange = (string) ($was->exchange ?: 'binance');
         if (! $was->account_id || ! ExchangeSchema::isSupported($exchange)) {
             return false;
         }
-        $stillOwing = Invoice::query()
-            ->where('exchange', $exchange)
-            ->where('account_id', $was->account_id)
-            ->unpaidPastDue()
-            ->exists();
-        if ($stillOwing) {
+        if ($this->passPauseOn($was, $exchange)) {
             return false;
         }
 
@@ -425,9 +419,51 @@ class InvoiceService
     }
 
     /**
+     * Whether the BILLING pause is what holds this unpaid invoice's account
+     * off — the one test both ways out of a pause use (settle, releasePause).
+     *
+     * `paused_account` false = the account was already off when the pause ran,
+     * or an admin has used its switch since (AdminApiKeyController): theirs.
+     * NULL on an overdue row = older than the column, read as ours.
+     */
+    public static function billingPaused(Invoice $invoice): bool
+    {
+        if ($invoice->status === 'paid') {
+            return false;
+        }
+
+        return $invoice->paused_account
+            ?? in_array($invoice->status, ['overdue', 'failed'], true);
+    }
+
+    /**
+     * Another past-due invoice on the same account still holds the pause? Then
+     * it takes it over, so clearing THAT one switches the account back on.
+     * Without the hand-over it would read as switched off by an admin.
+     */
+    private function passPauseOn(Invoice $cleared, string $exchange): bool
+    {
+        $owed = Invoice::query()
+            ->where('exchange', $exchange)
+            ->where('account_id', $cleared->account_id)
+            ->whereKeyNot($cleared->getKey())
+            ->unpaidPastDue();
+
+        // The row itself counts too when it survived the change (a new fee).
+        $itself = Invoice::whereKey($cleared->getKey())->unpaidPastDue()->exists();
+        if (! $itself && ! (clone $owed)->exists()) {
+            return false;
+        }
+        $owed->update(['paused_account' => true]);
+
+        return true;
+    }
+
+    /**
      * Mark an invoice paid — idempotently. Locks the row, no-ops if already paid,
-     * flips status, records who took the money, and re-enables the owning
-     * account. HWM already lives on the row from generation, so nothing else
+     * flips status, records who took the money, and ends the billing pause on
+     * the owning account. An account the TEAM switched off by hand stays off
+     * (the user, 2026-12-28) and the team is told so. HWM already lives on the row from generation, so nothing else
      * recomputes.
      *
      * Every parameter after the invoice is optional, so the admin manual path
@@ -460,13 +496,16 @@ class InvoiceService
         // Set inside the transaction: trading was switched off for this invoice
         // and settling it switched it back on — the thank-you says so.
         $wasPaused = false;
+        // Why the account is still off after this payment, or null when it is
+        // on: 'team' = switched off by hand, 'owing' = another overdue invoice.
+        $stillOff = null;
 
-        $settled = DB::transaction(function () use ($invoice, $method, $reference, $paid, $record, &$wasPaused) {
+        $settled = DB::transaction(function () use ($invoice, $method, $reference, $paid, $record, &$wasPaused, &$stillOff) {
             $locked = Invoice::whereKey($invoice->getKey())->lockForUpdate()->first();
             if (! $locked || $locked->status === 'paid') {
                 return false;
             }
-            $statusBefore = (string) $locked->status;
+            $pausedByBilling = self::billingPaused($locked);
 
             $locked->status = 'paid';
             $locked->paid_at = now();
@@ -478,29 +517,26 @@ class InvoiceService
             $locked->payment_note = $record['payment_note'] ?? null;
             $locked->save();
 
-            // Paying switches the account back on — but only when nothing else
-            // is owed on it. Until 2026-10-07 this re-enabled unconditionally,
-            // so settling one month resumed trading while an older month was
-            // still overdue, and it always flipped the BINANCE row with this
-            // account_id, whatever venue the invoice was for (ids repeat across
-            // the per-exchange tables).
+            // Paying ends the billing pause — and only that. Not while another
+            // invoice on the account is still overdue, and never on an account
+            // the team switched off by hand (until 2026-12-28 any payment
+            // switched it on). On the invoice's OWN venue: ids repeat across
+            // the per-exchange tables.
             $exchange = (string) ($locked->exchange ?: 'binance');
             if ($locked->account_id && ExchangeSchema::isSupported($exchange)) {
-                $stillOwing = Invoice::query()
-                    ->where('exchange', $exchange)
-                    ->where('account_id', $locked->account_id)
-                    ->whereKeyNot($locked->getKey())
-                    ->unpaidPastDue()
-                    ->exists();
+                $off = ExchangeSchema::for($exchange)->accountQuery()
+                    ->whereKey($locked->account_id)->where('enabled', 0);
 
-                if (! $stillOwing) {
-                    $wasPaused = in_array($statusBefore, ['overdue', 'failed'], true)
-                        && ExchangeSchema::for($exchange)->accountQuery()
-                            ->whereKey($locked->account_id)->where('enabled', 0)->exists();
-
-                    ExchangeSchema::for($exchange)->accountQuery()
-                        ->whereKey($locked->account_id)
-                        ->update(['enabled' => 1]);
+                if ($pausedByBilling && $this->passPauseOn($locked, $exchange)) {
+                    $stillOff = (clone $off)->exists() ? 'owing' : null;
+                } elseif ($pausedByBilling) {
+                    $wasPaused = $off->update(['enabled' => 1]) > 0;
+                } elseif ((clone $off)->exists()) {
+                    // Not this invoice's pause: another one's, or the team's.
+                    $pausedByAnother = Invoice::query()->where('exchange', $exchange)
+                        ->where('account_id', $locked->account_id)->whereKeyNot($locked->getKey())
+                        ->unpaidPastDue()->get()->contains(fn (Invoice $i) => self::billingPaused($i));
+                    $stillOff = $pausedByAnother ? 'owing' : 'team';
                 }
             }
 
@@ -519,7 +555,7 @@ class InvoiceService
             Cache::forget(AdminInsightsController::CACHE_PREFIX.'overview');
 
             if ($notify) {
-                $this->payments->paid($invoice->fresh() ?? $invoice, $wasPaused);
+                $this->payments->paid($invoice->fresh() ?? $invoice, $wasPaused, $stillOff);
             }
         }
 

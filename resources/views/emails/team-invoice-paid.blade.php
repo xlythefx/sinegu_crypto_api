@@ -11,9 +11,21 @@
   </h1>
 
   <p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#374151;">
-    Their {{ $period }} invoice is settled and they have been sent a thank-you. If their trading was paused for it,
-    it is already back on.
+    Their {{ $period }} invoice is settled and they have been sent a thank-you.
+    @if ($wasPaused)
+      Their trading was paused for it and is switched back on.
+    @elseif ($stillOff === 'owing')
+      Their trading stays paused: another overdue invoice is still unpaid.
+    @endif
   </p>
+
+  @if ($stillOff === 'team')
+    <p style="margin:0 0 20px;padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;font-size:14px;line-height:1.7;color:#92400e;">
+      <strong>Reminder: their trading is still OFF.</strong> The team switched it off by hand, so the payment did not
+      switch it on. If they should trade again, switch the account on in
+      <a href="{{ $keysUrl }}" style="color:#92400e;">API Keys</a>.
+    </p>
+  @endif
 
   @include('emails.partials.facts', ['rows' => [
       ['Customer', $name, ['strong' => true]],

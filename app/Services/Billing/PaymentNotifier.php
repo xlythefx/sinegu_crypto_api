@@ -43,12 +43,15 @@ class PaymentNotifier
     /**
      * @param  bool  $wasPaused  trading had been switched off for this invoice and
      *                           settling it switched it back on
+     * @param  string|null  $stillOff  the account is off although this is paid: 'team' =
+     *                           switched off by hand (paying never undoes that), 'owing' =
+     *                           another overdue invoice still pauses it; null = it is on
      * @return array{customer: bool, team: bool, telegram: bool}|null  null = deliberately silent
      */
-    public function paid(Invoice $invoice, bool $wasPaused = false): ?array
+    public function paid(Invoice $invoice, bool $wasPaused = false, ?string $stillOff = null): ?array
     {
         try {
-            return $this->tell($invoice, $wasPaused);
+            return $this->tell($invoice, $wasPaused, $stillOff);
         } catch (Throwable $e) {
             Log::warning('PaymentNotifier: could not announce a payment.', [
                 'invoice_id' => $invoice->id,
@@ -70,7 +73,7 @@ class PaymentNotifier
     }
 
     /** @return array{customer: bool, team: bool, telegram: bool}|null */
-    private function tell(Invoice $invoice, bool $wasPaused): ?array
+    private function tell(Invoice $invoice, bool $wasPaused, ?string $stillOff): ?array
     {
         if (! self::announces($invoice)) {
             return null;
@@ -101,6 +104,7 @@ class PaymentNotifier
                 method: $method['label'],
                 reference: $reference,
                 wasPaused: $wasPaused,
+                stillOff: $stillOff,
             ));
         }
 
@@ -118,6 +122,8 @@ class PaymentNotifier
                 method: $method['label'],
                 reference: $reference,
                 paidAt: $paidAt,
+                wasPaused: $wasPaused,
+                stillOff: $stillOff,
             ));
         }
 
@@ -131,6 +137,15 @@ class PaymentNotifier
             'was_paused' => $wasPaused,
             'test' => $test,
         ]);
+        // The reminder (the user, 2026-12-28): a paying customer whose account
+        // the team switched off is easy to forget about.
+        if ($stillOff === 'team') {
+            $this->engine->teamReport("{$name} paid, but their trading is still OFF", [
+                "They paid the {$period} invoice (\$".number_format($amount, 2).').',
+                'The team switched this account off by hand, so the payment did not switch it on.',
+                'To let it trade again: Admin → API Keys → switch the account on.',
+            ], rtrim((string) config('mail.site_url'), '/').'/admin/api-keys');
+        }
 
         return $sent;
     }
