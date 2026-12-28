@@ -84,7 +84,7 @@ class MonthFeeEstimate
             'rows' => $rows,
             'billed' => true,
             'note' => $counted
-                ? 'If the month ended now: '.(float) $rates['realized'].'% of the profit after fees, only above the high-water mark.'
+                ? 'If the month ended now: '.(float) $rates['realized'].'% of the profit after fees, only if the account is above its high-water mark.'
                 : 'No live account on a billed exchange.',
         ];
     }

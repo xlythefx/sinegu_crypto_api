@@ -21,7 +21,7 @@ class InvoiceIssued extends PixelMail
         public string $period,
         /** Display label, "Binance". */
         public string $exchange,
-        /** New profit above the high-water mark the fee is charged on. */
+        /** The month's closed profit after exchange fees, which the fee is charged on. */
         public float $profit,
         /** Whole percent, 20. */
         public float $feeRate,

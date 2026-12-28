@@ -27,14 +27,14 @@
   </p>
 
   @include('emails.partials.facts', ['rows' => $openFee > 0 ? [
-      ['New profit above your previous high', F::money($profit), ['color' => '#15803d', 'strong' => true]],
+      ['Profit on closed trades, after exchange fees', F::money($profit), ['color' => '#15803d', 'strong' => true]],
       ['Pixel Alpha fee ('.$rate.'%)', F::money($amount - $openFee)],
       ['Open positions ('.$openRate.'% of '.F::money((float) ($unrealizedProfit ?? 0)).')', F::money($openFee)],
       ['Total due', F::money($amount), ['strong' => true]],
       ['Due by', $dueDate],
       ['Invoice', '#'.$invoiceId, ['mono' => true]],
   ] : [
-      ['New profit above your previous high', F::money($profit), ['color' => '#15803d', 'strong' => true]],
+      ['Profit on closed trades, after exchange fees', F::money($profit), ['color' => '#15803d', 'strong' => true]],
       ['Pixel Alpha fee ('.$rate.'%)', F::money($amount), ['strong' => true]],
       ['Due by', $dueDate],
       ['Invoice', '#'.$invoiceId, ['mono' => true]],
@@ -43,7 +43,8 @@
   @include('emails.partials.button', ['url' => $invoiceUrl, 'label' => 'View and pay invoice →'])
 
   <p style="margin:0 0 20px;font-size:13px;line-height:1.7;color:#6b7280;">
-    You pay in USDT (TRC-20) straight from your dashboard. The fee only ever applies to profit above your
-    previous high — a losing month is never invoiced, and losses are recovered before a fee is due again.
+    You pay in USDT (TRC-20) straight from your dashboard. A month is billed only when your
+    account ends it above its previous high — a losing month is never invoiced, and losses are recovered
+    before a fee is due again.
   </p>
 @endsection

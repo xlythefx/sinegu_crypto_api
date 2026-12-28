@@ -49,7 +49,7 @@ class TeamNotices
         'trade-exit-stuck' => ['group' => 'Trading', 'title' => 'A close failed: positions may still be open', 'default' => self::DEFAULT_ALERTS, 'critical' => true,
             'when' => 'At once, when the exchange refuses a close or the bot gives up retrying one.'],
         'risk-alert' => ['group' => 'Trading', 'title' => 'High-risk alert', 'default' => self::DEFAULT_ALERTS, 'critical' => true,
-            'when' => 'At once: a trade reached the wrong accounts, a close failed for good, the kill switch tripped, the master\'s key was refused, or the bot engine stopped answering.'],
+            'when' => 'At once: a trade reached the wrong accounts, a close failed for good, the kill switch tripped, the master\'s key was refused, a customer\'s card was charged and the invoice could not use it, or the bot engine stopped answering.'],
     ];
 
     public const MAX_RECIPIENTS = 20;
