@@ -14,8 +14,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 
 /**
- * A bill under $5 is not sent (the user, 2026-12-28): the amount moves to the
- * next month's bill until the two together reach $5. `payments.min_invoice_usd`
+ * A bill under the minimum is not sent (the user, 2026-12-28): the amount moves
+ * to the next month's bill until the two together reach it. The live minimum is
+ * $10; the cases below are worked out at $5. `payments.min_invoice_usd`
  * is the switch; 0 bills every amount, as before.
  *
  * Every figure is derived by hand: 20% of the closed profit, account always
@@ -31,6 +32,16 @@ class InvoiceMinimumTest extends EngineTestCase
         Mail::fake();
         config(['payments.min_invoice_usd' => 5]);
         $this->travelTo('2027-03-01 09:00:00');
+    }
+
+    /** Dima raised it from $5 to $10 on 2026-12-28; the FAQ and the Terms say $10. */
+    public function test_the_minimum_is_ten_dollars_unless_the_box_says_otherwise(): void
+    {
+        config(['payments.min_invoice_usd' => (require config_path('payments.php'))['min_invoice_usd']]);
+
+        $this->assertSame(['total_fee' => 0.0, 'carried_in' => null, 'carried_out' => 9.99], InvoiceService::withMinimum(9.99, 0));
+        $this->assertSame(['total_fee' => 10.0, 'carried_in' => null, 'carried_out' => null], InvoiceService::withMinimum(10, 0));
+        $this->assertSame(['total_fee' => 14.0, 'carried_in' => 6.0, 'carried_out' => null], InvoiceService::withMinimum(8, 6));
     }
 
     private function account(): BinanceAccount

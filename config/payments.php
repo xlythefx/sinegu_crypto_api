@@ -37,16 +37,18 @@ return [
     'default_provider' => env('PAYMENTS_DEFAULT_PROVIDER', 'coinsbuy'),
 
     /*
-    | The smallest bill we send, in USD (the user, 2026-12-28). A monthly fee
+    | The smallest bill we send, in USD ($10: Dima, 2026-12-28; it was $5 for
+    | a few hours, before any bill was made under it). A monthly fee
     | under it is not billed: it moves to the next month until the two together
     | reach it (InvoiceService::withMinimum). A card costs about $0.30 + 3% per
     | payment and Stripe takes nothing under $0.50, so a $1 bill was mostly fees.
     |
     | 0 = OFF, every amount is billed again — the rollback, no deploy needed:
     | BILLING_MIN_INVOICE=0 on the box, then `php artisan config:cache`. What
-    | was already waiting is then added to the next bill, never lost.
+    | was already waiting is then added to the next bill, never lost. The
+    | website's FAQ and Terms name the amount: change them with it.
     */
-    'min_invoice_usd' => (float) env('BILLING_MIN_INVOICE', 5),
+    'min_invoice_usd' => (float) env('BILLING_MIN_INVOICE', 10),
 
     'environments' => [
 

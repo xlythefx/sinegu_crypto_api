@@ -263,7 +263,7 @@ class InvoiceService
     }
 
     /**
-     * The smallest bill (`payments.min_invoice_usd`, $5; 0 = off): a month's
+     * The smallest bill (`payments.min_invoice_usd`, $10; 0 = off): a month's
      * fee plus what is still waiting from earlier months is billed once the
      * two together reach it. Under it the month is a $0 invoice, and the whole
      * amount moves on. So a customer pays the same money in fewer payments,

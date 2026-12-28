@@ -22,6 +22,13 @@ class InvoiceCapitalFlowTest extends EngineTestCase
 {
     private const RATES = ['realized' => 20.0, 'unrealized' => 6.0];
 
+    /** These cases are about transfers: no minimum bill, so a small fee shows. */
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['payments.min_invoice_usd' => 0]);
+    }
+
     private function account(array $overrides = []): BinanceAccount
     {
         $uniId = $this->makeUser();
