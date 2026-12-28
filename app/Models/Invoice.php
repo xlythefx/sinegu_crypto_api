@@ -20,9 +20,9 @@ class Invoice extends Model
         'user_id', 'account_id', 'exchange', 'api_key', 'month_year',
         'equity_start', 'equity_end', 'realized_pnl', 'realized_pnl_gross', 'exchange_fees',
         'unrealized_pnl', 'deposit_amount', 'adjusted_equity', 'capital_flow', 'performance_equity',
-        'period_return_pct',
+        'open_profit_set_aside', 'period_return_pct',
         'hwm_before', 'hwm_after', 'new_realized_profit', 'new_unrealized_profit',
-        'fee_realized', 'fee_unrealized', 'total_fee', 'fee_source', 'status', 'due_date',
+        'fee_realized', 'fee_unrealized', 'total_fee', 'fee_source', 'status', 'paused_account', 'due_date',
         'paid_at', 'payment_provider', 'payment_reference', 'paid_amount',
         'paid_by', 'manual_method', 'payment_note',
     ];
@@ -31,6 +31,7 @@ class Invoice extends Model
     {
         return [
             'due_date' => 'date',
+            'paused_account' => 'boolean',
             'invoice_sent_at' => 'datetime',
             'paid_at' => 'datetime',
             'created_at' => 'datetime',
@@ -313,6 +314,9 @@ class Invoice extends Model
             // The account value with every transfer since the month began set
             // aside — what the high-water mark test compared (2026-11-08 rule).
             'performance_equity' => $this->performance_equity === null ? null : round($f($this->performance_equity), 2),
+            // Open profit left out of that comparison, because it is not billed
+            // (2026-12-28). NULL = not left out.
+            'open_profit_set_aside' => $this->open_profit_set_aside === null ? null : round($f($this->open_profit_set_aside), 2),
             // The month's closes before exchange fees, and those fees, so a
             // screen can show "before − fees = the profit billed" from the row.
             // NULL = not recorded (never a $0 that reads as free trading).

@@ -51,18 +51,16 @@ class OverdueEnforcer
 
         $disabled = 0;
         $emailed = 0;
-        foreach ($due as $invoice) {
-            $invoice->status = 'overdue';
-            $invoice->save();
-
-            if (in_array($invoice->user_id, $masterUniIds, true)) {
-                continue;
+        $overdue = new Collection;
+        foreach ($due as $row) {
+            $isMaster = in_array($row->user_id, $masterUniIds, true);
+            $invoice = $this->markOverdue($row, ! $isMaster, $disabled);
+            if ($invoice === null) {
+                continue;   // paid (or cleared) since the list was read
             }
-            $exchange = (string) ($invoice->exchange ?: 'binance');
-            if ($invoice->account_id && ExchangeSchema::isSupported($exchange)) {
-                $disabled += ExchangeSchema::for($exchange)->accountQuery()
-                    ->whereKey($invoice->account_id)
-                    ->update(['enabled' => 0]);
+            $overdue->push($invoice);
+            if ($isMaster) {
+                continue;
             }
 
             // "Trading is paused — paying switches it back on." Sandbox
@@ -77,6 +75,44 @@ class OverdueEnforcer
             $this->engineCache->refreshAccounts();
         }
 
-        return ['overdue' => $due, 'disabled' => $disabled, 'emailed' => $emailed];
+        return ['overdue' => $overdue, 'disabled' => $disabled, 'emailed' => $emailed];
+    }
+
+    /**
+     * Mark one invoice overdue and switch its account off, or null when it is
+     * no longer owed. The list above was read before the loop and each round
+     * sends an email, so an invoice can be PAID in between: writing the old
+     * copy back turned a paid invoice overdue and paused a customer who had
+     * just paid (found 2026-12-28). Both writes happen under the row lock
+     * InvoiceService::settle takes, so a payment lands wholly before this (and
+     * is left alone) or wholly after it (and switches the account back on).
+     */
+    private function markOverdue(Invoice $row, bool $pause, int &$disabled): ?Invoice
+    {
+        return DB::transaction(function () use ($row, $pause, &$disabled) {
+            $invoice = Invoice::whereKey($row->getKey())->lockForUpdate()->first();
+            if (! $invoice || $invoice->status !== 'pending' || $invoice->feeCents() <= 0) {
+                return null;
+            }
+
+            $exchange = (string) ($invoice->exchange ?: 'binance');
+            $paused = false;
+            if ($pause && $invoice->account_id && ExchangeSchema::isSupported($exchange)) {
+                // Did the pause switch it off, now or for another invoice still
+                // owed? If not, an admin had, and only an admin switches it on.
+                $paused = Invoice::query()
+                    ->where('exchange', $exchange)->where('account_id', $invoice->account_id)
+                    ->where('paused_account', true)->unpaidPastDue()->exists();
+                $accounts = ExchangeSchema::for($exchange)->accountQuery()->whereKey($invoice->account_id);
+                $paused = (clone $accounts)->where('enabled', 1)->exists() || $paused;
+                $disabled += $accounts->update(['enabled' => 0]);
+            }
+
+            $invoice->status = 'overdue';
+            $invoice->paused_account = $paused;
+            $invoice->save();
+
+            return $invoice;
+        });
     }
 }

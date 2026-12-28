@@ -577,7 +577,7 @@ class AdminInsights
      * forecast is the invoice the customer would get, not a second estimate
      * of it. REALIZED fee only (owner, 2026-09-29): the unrealized share
      * swings with open positions until the month closes. The high-water-mark
-     * gate is still the invoice's own (equity incl. open P&L above the HWM),
+     * gate is still the invoice's own (InvoiceService::applyHighWaterMark),
      * because that is what decides whether a fee is charged at all.
      *
      * Customers' LIVE, real accounts only. An exchange with no P&L source
@@ -615,7 +615,7 @@ class AdminInsights
                 'realized_pnl' => round($realized, 2),
                 'rate' => $rate,
                 'hwm' => round((float) $inv['hwm_before'], 2),
-                'equity' => round((float) $inv['equity_end'], 2),
+                'equity' => round((float) $inv['performance_equity'], 2),
                 'fee' => round((float) $inv['fee_realized'], 2),
                 // performance_equity, not equity_end: the same test the invoice
                 // makes, with this month's deposits/withdrawals set aside.

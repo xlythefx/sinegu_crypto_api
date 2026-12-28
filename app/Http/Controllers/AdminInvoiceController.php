@@ -293,11 +293,19 @@ class AdminInvoiceController extends Controller
         if (array_key_exists('total_fee', $validated) && $validated['total_fee'] !== null
             && round((float) $validated['total_fee'], 2) !== round((float) $invoice->total_fee, 2)) {
             $before = round((float) $invoice->total_fee, 2);
+            $was = clone $invoice;
             $invoice->total_fee = $validated['total_fee'];
+            // Nothing is owed, so nothing is overdue. Raised again later, it is
+            // an ordinary unpaid invoice the pause run can see.
+            if ($invoice->feeCents() <= 0 && in_array($invoice->status, ['overdue', 'failed'], true)) {
+                $invoice->status = 'pending';
+            }
             $invoice->save();
+            $resumed = $this->invoices->releasePause($was);
             if (! $sandbox) {
                 $this->audit->record($actor, $invoice->user_id, 'invoice.fee_changed',
-                    \sprintf('Changed %s from $%s to $%s', $label, number_format($before, 2), number_format((float) $validated['total_fee'], 2)),
+                    \sprintf('Changed %s from $%s to $%s%s', $label, number_format($before, 2), number_format((float) $validated['total_fee'], 2),
+                        $resumed ? ', which switched trading back on' : ''),
                     ['invoice_id' => $invoice->id, 'from' => $before, 'to' => round((float) $validated['total_fee'], 2)]);
             }
         }
@@ -318,8 +326,10 @@ class AdminInvoiceController extends Controller
                         ['invoice_id' => $invoice->id, 'method' => $method, 'note' => $note]);
                 }
             } else {
+                $was = clone $invoice;
                 $invoice->status = $validated['status'];
                 $invoice->save();
+                $this->invoices->releasePause($was);
             }
         }
 
@@ -342,9 +352,11 @@ class AdminInvoiceController extends Controller
         $label = $this->label($invoice);
         $fee = $invoice->feeCents() / 100;
         $invoice->delete();
+        $resumed = $this->invoices->releasePause($invoice);
 
         $this->audit->record($request->user()->uni_id, $invoice->user_id, 'invoice.deleted',
-            \sprintf('Deleted %s ($%s, %s)', $label, number_format($fee, 2), $invoice->status),
+            \sprintf('Deleted %s ($%s, %s)%s', $label, number_format($fee, 2), $invoice->status,
+                $resumed ? ', which switched trading back on' : ''),
             ['invoice_id' => $id, 'month_year' => $invoice->month_year, 'total_fee' => $fee, 'status' => $invoice->status]);
 
         return response()->json(['success' => true, 'deleted' => $id]);

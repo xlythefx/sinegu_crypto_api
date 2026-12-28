@@ -387,7 +387,11 @@ class SandboxInvoiceController extends Controller
         // and "across N users" is the figure that tells an admin whether the
         // global wipe hit the scope they meant.
         $users = (clone $target)->distinct()->count('user_id');
+        // Wiping the invoice that paused an account ends the pause, like
+        // deleting it one by one does (InvoiceService::releasePause).
+        $overdue = (clone $target)->whereIn('status', ['overdue', 'failed'])->get();
         $deleted = $target->delete();
+        $overdue->each(fn (Invoice $invoice) => $this->invoices->releasePause($invoice));
 
         return response()->json([
             'success' => true,

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Invoice;
+use App\Models\UserCredential;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\TradingFee;
 use App\Services\Returns\ReturnCalculator;
@@ -549,12 +550,16 @@ class UserStatsService
         // 2026-12-19 this took the highest single mark and compared it with
         // the POOLED balance: marks of 1,000 and nothing, beside balances of
         // 900 and 500, read 1,400 — a peak neither account stands at.
+        // Open profit is left out exactly as the invoice leaves it out.
         $marks = Invoice::latestHwmByAccount($invoices);
+        $openRate = (float) (DB::table('user_credentials')->where('uni_id', $uniId)->value('unrealized_percentage')
+            ?? UserCredential::DEFAULT_UNREALIZED_PERCENTAGE);
         $hwm = 0.0;
         foreach ($accounts as $a) {
             $hwm += max(
                 (float) ($marks[$a->exchange.':'.$a->id] ?? 0.0),
-                (float) ($a->balance ?? 0) + (float) ($a->unrealized_pnl ?? 0),
+                (float) ($a->balance ?? 0) + (float) ($a->unrealized_pnl ?? 0)
+                    - (float) InvoiceService::openProfitSetAside((float) ($a->unrealized_pnl ?? 0), $openRate),
             );
         }
 

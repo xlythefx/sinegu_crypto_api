@@ -291,14 +291,18 @@ class AdminUserController extends Controller
             $accounts,
         ));
 
-        // Same HWM the user dashboard shows: never below current equity.
+        // Same HWM the user dashboard shows: never below current equity, less
+        // the open profit an invoice leaves out (InvoiceService).
         // Invoices are already per exchange (the unified table's
         // discriminator), so the same filter narrows them.
         $hwm = max([0.0, ...array_values(Invoice::latestHwmByAccount(DB::table('invoices')
             ->where('user_id', $uniId)
             ->whereIn('exchange', UserStatsService::exchanges($exchange))
             ->get(['exchange', 'account_id', 'month_year', 'hwm_after'])))]);
-        $hwm = max($hwm, $equity);
+        $openRate = (float) ($user->unrealized_percentage ?? UserCredential::DEFAULT_UNREALIZED_PERCENTAGE);
+        $hwm = max($hwm, $equity - (float) $accounts->sum(
+            fn ($a) => InvoiceService::openProfitSetAside((float) ($a->unrealized_pnl ?? 0), $openRate) ?? 0.0,
+        ));
 
         $wins = $past->where('realized_pnl', '>', 0);
         $losses = $past->where('realized_pnl', '<', 0);

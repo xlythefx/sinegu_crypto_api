@@ -102,7 +102,12 @@ class InvoiceService
             $attributes['status'] = $attributes['total_fee'] > 0 ? 'pending' : 'paid';
         }
 
-        return Invoice::updateOrCreate($key, $attributes);
+        $invoice = Invoice::updateOrCreate($key, $attributes);
+        if ($existing) {
+            $this->releasePause($existing);
+        }
+
+        return $invoice;
     }
 
     /**
@@ -145,9 +150,15 @@ class InvoiceService
             throw new \DomainException('That month\'s invoice for this account is already paid.');
         }
 
-        $attributes = $this->computeForAccount($account, $monthYear, ['realized' => 0, 'unrealized' => 0], $exchange);
+        // The person's own open-profit rate decides the mark (applyHighWaterMark);
+        // the fee figures it produces are replaced by the typed one below.
+        $openRate = DB::table('user_credentials')->where('uni_id', $account->uni_id)->value('unrealized_percentage');
+        $attributes = $this->computeForAccount($account, $monthYear, [
+            'realized' => 0,
+            'unrealized' => (float) ($openRate ?? \App\Models\UserCredential::DEFAULT_UNREALIZED_PERCENTAGE),
+        ], $exchange);
 
-        return Invoice::updateOrCreate($key, array_merge($attributes, [
+        $invoice = Invoice::updateOrCreate($key, array_merge($attributes, [
             'period_return_pct' => $this->monthReturn->for((int) $account->id, $exchange, $monthYear),
             'fee_realized' => 0,
             'fee_unrealized' => 0,
@@ -156,6 +167,11 @@ class InvoiceService
             'status' => 'pending',
             'due_date' => self::manualDueDate($monthYear)->toDateString(),
         ]));
+        if ($existing) {
+            $this->releasePause($existing);
+        }
+
+        return $invoice;
     }
 
     /** See generateManual: the billing 4th, or today + 3 once it has passed. */
@@ -260,6 +276,14 @@ class InvoiceService
      * with them (5,000 withdrawn lowers it by 5,000), so next month is
      * measured against the same money, never against cash that has left.
      *
+     * OPEN PROFIT that is not billed is left out of the comparison on both
+     * sides (the user, 2026-12-28): it neither opens billing nor raises the
+     * mark. Until then a trade open on the 1st raised the mark by its profit,
+     * so when it closed the account stood AT its mark and that profit was
+     * never billed (100 closed + 200 open, then the 200 closes: 20 billed
+     * instead of 60). An open LOSS still counts. Someone whose own rate bills
+     * open profit has paid for it, so for them it counts as before.
+     *
      * The fee itself is unchanged: rate × the month's realized profit (and
      * rate × open profit), whenever the account is above its mark.
      *
@@ -268,7 +292,7 @@ class InvoiceService
      * @param  float  $flowInMonth  net deposits − withdrawals inside the month
      * @param  float  $flowAfter    net deposits − withdrawals after it ended, before the read
      * @param  array{realized?: float, unrealized?: float}  $rates  fee percentages (e.g. 20, 0)
-     * @return array{performance_equity: float, hwm_after: float, new_realized_profit: float, new_unrealized_profit: float, fee_realized: float, fee_unrealized: float, total_fee: float}
+     * @return array{performance_equity: float, open_profit_set_aside: ?float, hwm_after: float, new_realized_profit: float, new_unrealized_profit: float, fee_realized: float, fee_unrealized: float, total_fee: float}
      */
     public static function applyHighWaterMark(
         float $hwmBefore,
@@ -282,7 +306,8 @@ class InvoiceService
         $realizedRate = (float) ($rates['realized'] ?? \App\Models\UserCredential::DEFAULT_REALIZED_PERCENTAGE) / 100;
         $unrealizedRate = (float) ($rates['unrealized'] ?? \App\Models\UserCredential::DEFAULT_UNREALIZED_PERCENTAGE) / 100;
 
-        $performanceEquity = $equityNow - $flowInMonth - $flowAfter;
+        $setAside = self::openProfitSetAside($unrealized, $unrealizedRate);
+        $performanceEquity = $equityNow - (float) $setAside - $flowInMonth - $flowAfter;
 
         // Fee-eligible profit for the period.
         $newRealizedProfit = max(0, $realized);
@@ -295,6 +320,7 @@ class InvoiceService
 
         return [
             'performance_equity' => $performanceEquity,
+            'open_profit_set_aside' => $setAside,
             'hwm_after' => max($hwmBefore, $performanceEquity) + $flowInMonth,
             'new_realized_profit' => $newRealizedProfit,
             'new_unrealized_profit' => $newUnrealizedProfit,
@@ -302,6 +328,16 @@ class InvoiceService
             'fee_unrealized' => $feeUnrealized,
             'total_fee' => round($feeRealized + $feeUnrealized, 8),
         ];
+    }
+
+    /**
+     * Open profit the high-water mark ignores because nobody is billed for it;
+     * null when this person's rate does bill it, so it counts. Shared with the
+     * dashboards' own mark, so they never show a peak the invoice does not use.
+     */
+    public static function openProfitSetAside(float $unrealized, float $unrealizedRate): ?float
+    {
+        return $unrealizedRate > 0 ? null : max(0.0, $unrealized);
     }
 
     /** Whether a P&L source exists for this exchange yet — keep in step with sourceFor(). */
@@ -339,6 +375,53 @@ class InvoiceService
             ->where('account_id', $invoice->account_id)
             ->where('month_year', '<', $invoice->month_year)
             ->exists();
+    }
+
+    /**
+     * End the billing pause when its debt is gone WITHOUT being paid: the
+     * overdue invoice was deleted, set to $0, or replaced by a new one that is
+     * not due yet (2026-12-28). Until then the account stayed switched off,
+     * and because nothing was owed any more it also left the exits-only list
+     * (Invoice::pausedAccountIds), so the bot never closed its open positions.
+     *
+     * Call it AFTER the change, with the invoice as it stood BEFORE it.
+     * Paying is settle()'s job, not this.
+     *
+     * @return bool  true if this switched the account back on
+     */
+    public function releasePause(Invoice $was): bool
+    {
+        // paused_account === false: the pause found it already switched off
+        // (an admin did that), so it is not ours to switch on.
+        if (! in_array($was->status, ['overdue', 'failed'], true) || $was->paused_account === false) {
+            return false;
+        }
+        $exchange = (string) ($was->exchange ?: 'binance');
+        if (! $was->account_id || ! ExchangeSchema::isSupported($exchange)) {
+            return false;
+        }
+        $stillOwing = Invoice::query()
+            ->where('exchange', $exchange)
+            ->where('account_id', $was->account_id)
+            ->unpaidPastDue()
+            ->exists();
+        if ($stillOwing) {
+            return false;
+        }
+
+        // This pause is over: if the row survived (a new fee), a later
+        // switch-off by an admin must not be read as ours.
+        Invoice::whereKey($was->getKey())->update(['paused_account' => null]);
+
+        $on = ExchangeSchema::for($exchange)->accountQuery()
+            ->whereKey($was->account_id)
+            ->where('enabled', 0)
+            ->update(['enabled' => 1]);
+        if ($on > 0) {
+            $this->engineCache->refreshAccounts();
+        }
+
+        return $on > 0;
     }
 
     /**

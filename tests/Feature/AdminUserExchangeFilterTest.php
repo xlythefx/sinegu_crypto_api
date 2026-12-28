@@ -112,7 +112,7 @@ class AdminUserExchangeFilterTest extends EngineTestCase
         $this->assertEquals(1650, $s['capital_flow']['capital']);
         $this->assertSame(2, $s['metrics']['total_trades']);
         $this->assertEquals(23, $s['commissions']['this_month']);
-        $this->assertEquals(1515, $s['hwm']); // max(1100, 560) < equity 1515
+        $this->assertEquals(1500, $s['hwm']); // the money held; the 15 of open profit is not billed, so it raises no mark
     }
 
     public function test_transfers_are_listed_newest_first_dated_when_the_money_moved(): void

@@ -100,9 +100,9 @@ class DashboardCoinFilterTest extends EngineTestCase
         $this->assertSame(2, $s['metrics']['trades']);
         $this->assertEquals(50, $s['metrics']['win_rate']);
         $this->assertSame(['LTCUSDT'], array_column($s['by_asset'], 'id'));
-        // The money is the account's: equity, HWM.
+        // The money is the account's: equity, and the HWM without the 4 of open profit.
         $this->assertEquals(1054, $s['equity']);
-        $this->assertEquals(1054, $s['hwm']);
+        $this->assertEquals(1050, $s['hwm']);
         // The coin list is never narrowed by the pick.
         $this->assertSame(['LTCUSDT', 'ETHUSDT'], array_column($s['coin_list'], 'key'));
 
