@@ -20,8 +20,8 @@ use Throwable;
  *
  *  - **Recorded** as a `risk_alerts` row, shown on Admin → Overview → Needs
  *    attention until a full admin marks it resolved.
- *  - **Emailed** to the failed-trade list (TRADE_ALERT_EMAILS,
- *    TradeAlerts::recipients()), never the team list.
+ *  - **Emailed** to the failed-trade list (`risk-alert`), or the billing list
+ *    for the kinds in NOTICE.
  *  - **Telegram** (admin group, through the engine) only where the engine has
  *    not already said it: a feed breach is found HERE, everything else the
  *    engine already posted.
@@ -45,6 +45,17 @@ class RiskAlerts
         RiskAlert::ENGINE_DOWN => 'Bot engine not answering',
         RiskAlert::ASSETS_UNAVAILABLE => 'Signal refused: coin list unavailable',
         RiskAlert::PAYMENT_PROBLEM => 'A customer was charged and the invoice could not use it',
+        RiskAlert::PAYMENT_REVERSED => 'A card payment went back',
+    ];
+
+    /**
+     * The team notice each kind is emailed as. Money questions go to the
+     * billing list, Dima included (the user, 2026-12-28); everything else is
+     * about trading and goes to the failed-trade list.
+     */
+    public const NOTICE = [
+        RiskAlert::PAYMENT_PROBLEM => 'team-payment-problem',
+        RiskAlert::PAYMENT_REVERSED => 'team-payment-problem',
     ];
 
     public function __construct(private EngineCache $engine)
@@ -129,7 +140,7 @@ class RiskAlerts
 
     private function mail(RiskAlert $alert): bool
     {
-        $to = TeamNotices::recipients('risk-alert');
+        $to = TeamNotices::recipients(self::NOTICE[$alert->kind] ?? 'risk-alert');
         if ($to === []) {
             return false;
         }

@@ -21,6 +21,7 @@ class RiskAlert extends Model
     public const ENGINE_DOWN = 'engine_down';
     public const ASSETS_UNAVAILABLE = 'assets_unavailable';
     public const PAYMENT_PROBLEM = 'payment_problem';
+    public const PAYMENT_REVERSED = 'payment_reversed';
 
     protected $table = 'risk_alerts';
 

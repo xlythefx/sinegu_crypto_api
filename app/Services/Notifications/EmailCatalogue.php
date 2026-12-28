@@ -331,6 +331,27 @@ class EmailCatalogue
                 ),
             ],
             [
+                'slug' => 'team-payment-problem',
+                'audience' => self::AUDIENCE_TEAM,
+                'title' => 'Card payment refunded, disputed or not usable',
+                'trigger' => 'When a customer\'s card payment is refunded or disputed in Stripe (checked every 30 minutes), or a card was charged and the invoice could not use the money.',
+                'to' => self::toFor('team-payment-problem'),
+                'live' => true,
+                'note' => 'Sent once per refund or dispute. Also in red on Admin → Overview → Needs attention until someone marks it resolved, and in the admin Telegram group. The invoice itself is never changed.',
+                'mail' => new RiskAlertNotice(
+                    kind: 'payment_reversed',
+                    label: 'A card payment went back',
+                    title: "{$customer['name']}'s {$inv['period']} card payment was refunded: 496.10 USD",
+                    lines: [
+                        'The money went back to the customer\'s card.',
+                        'The invoice (#1042) still says paid. If they still owe this money, make them a new bill by hand.',
+                        'Reason given: requested by customer.',
+                    ],
+                    occurrences: 1,
+                    at: '5 Oct 2026, 08:10 UTC',
+                ),
+            ],
+            [
                 'slug' => 'team-kill-switch',
                 'audience' => self::AUDIENCE_TEAM,
                 'title' => 'Kill switch turned a coin off',

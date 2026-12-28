@@ -1,6 +1,6 @@
 @extends('emails.layout', [
   'title' => $label,
-  'kicker' => 'High-risk alert · Needs you now',
+  'kicker' => $what.' · Needs you now',
   'preheader' => $title,
 ])
 
@@ -28,5 +28,5 @@
 @endsection
 
 @section('footnote')
-  High-risk alert — sent the moment it happens, then at most once an hour while it keeps happening.
+  {{ $what }} — sent the moment it happens, then at most once an hour while it keeps happening.
 @endsection

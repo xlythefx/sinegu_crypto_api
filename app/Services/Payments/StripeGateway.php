@@ -162,6 +162,59 @@ class StripeGateway
     }
 
     /**
+     * Refunds and disputes made since a moment, on the WHOLE Stripe account
+     * (it is shared with another product; Billing\CardReversals picks ours).
+     *
+     * @return list<array{id: string, kind: 'refund'|'dispute', status: string, cents: int, currency: string, reason: ?string, payment_intent: ?string, reply_by: ?int}>
+     *
+     * @throws \Stripe\Exception\ApiErrorException
+     */
+    public function reversalsSince(Carbon $since): array
+    {
+        $params = ['created' => ['gte' => $since->getTimestamp()], 'limit' => 100];
+        $rows = [];
+        foreach (['refund' => $this->client()->refunds, 'dispute' => $this->client()->disputes] as $kind => $list) {
+            foreach ($list->all($params)->autoPagingIterator() as $o) {
+                $rows[] = [
+                    'id' => (string) $o->id,
+                    'kind' => $kind,
+                    'status' => (string) ($o->status ?? ''),
+                    'cents' => (int) $o->amount,
+                    'currency' => (string) $o->currency,
+                    'reason' => $o->reason ?? null,
+                    'payment_intent' => isset($o->payment_intent) ? (string) $o->payment_intent : null,
+                    'reply_by' => $o->evidence_details->due_by ?? null,
+                ];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The checkout session a payment came from; `invoice_id` only when it is
+     * one of OUR invoices (createCheckoutSession's metadata). Null = the
+     * payment did not come from a checkout at all.
+     *
+     * @return array{id: string, invoice_id: ?int}|null
+     *
+     * @throws \Stripe\Exception\ApiErrorException
+     */
+    public function sessionForPaymentIntent(string $paymentIntent): ?array
+    {
+        $session = $this->client()->checkout->sessions->all(['payment_intent' => $paymentIntent, 'limit' => 1])->data[0] ?? null;
+        if (! $session) {
+            return null;
+        }
+        $meta = $session->metadata ? $session->metadata->toArray() : [];
+
+        return [
+            'id' => (string) $session->id,
+            'invoice_id' => isset($meta['invoice_id'], $meta['exchange']) ? (int) $meta['invoice_id'] : null,
+        ];
+    }
+
+    /**
      * Create a hosted Checkout session for an invoice.
      *
      * @return array{id: string, url: string}

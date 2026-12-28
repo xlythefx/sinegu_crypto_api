@@ -3,6 +3,7 @@
 namespace App\Mail;
 
 use App\Models\RiskAlert;
+use App\Services\Alerts\RiskAlerts;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 
@@ -20,6 +21,8 @@ class RiskAlertNotice extends PixelMail
         RiskAlert::KILL_SWITCH => ['/admin/assets', 'Open Trading Assets →'],
         RiskAlert::KEY_REFUSED => ['/admin/api-keys', 'Open API Keys →'],
         RiskAlert::ENGINE_DOWN => ['/admin/engine', 'Open Bot Engine →'],
+        RiskAlert::PAYMENT_PROBLEM => ['/admin/invoices', 'Open Invoice History →'],
+        RiskAlert::PAYMENT_REVERSED => ['/admin/invoices', 'Open Invoice History →'],
         RiskAlert::ASSETS_UNAVAILABLE => ['/admin/trade-logs', 'Open the Signal Log →'],
     ];
 
@@ -38,7 +41,13 @@ class RiskAlertNotice extends PixelMail
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: $this->subjectLine("High-risk: {$this->title}"));
+        return new Envelope(subject: $this->subjectLine(($this->aboutMoney() ? 'Payment alert: ' : 'High-risk: ').$this->title));
+    }
+
+    /** A payment question for the billing list, not a trading emergency. */
+    private function aboutMoney(): bool
+    {
+        return isset(RiskAlerts::NOTICE[$this->kind]);
     }
 
     public function content(): Content
@@ -46,6 +55,7 @@ class RiskAlertNotice extends PixelMail
         [$path, $button] = self::FIX_PAGES[$this->kind] ?? ['/admin', 'Open the Admin Overview →'];
 
         return new Content(view: 'emails.risk-alert', with: [
+            'what' => $this->aboutMoney() ? 'Payment alert' : 'High-risk alert',
             'fixUrl' => self::siteUrl($path),
             'fixLabel' => $button,
             'overviewUrl' => self::siteUrl('/admin?tab=overview&view=attention'),

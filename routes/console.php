@@ -37,6 +37,10 @@ Schedule::command('fees:reconcile')->dailyAt('00:30')->withoutOverlapping(30);
 // cannot hold the lock indefinitely.
 Schedule::command('payments:watch-tron')->everyMinute()->withoutOverlapping(5);
 
+// Card refunds and disputes (CardReversals): read from Stripe, because our
+// webhook only hears about completed checkouts. Off the signal minutes.
+Schedule::command('payments:check-reversals')->cron('10,40 * * * *')->withoutOverlapping(10);
+
 // Failed-trade summary for the hour that just ended (TradeAlerts): nothing is
 // sent for a clean hour. A stuck close is emailed at once by the engine's call.
 Schedule::command('trade-alerts:digest')->hourlyAt(2)->withoutOverlapping(10);

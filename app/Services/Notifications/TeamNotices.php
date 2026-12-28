@@ -42,6 +42,8 @@ class TeamNotices
             'when' => 'A second customer claims a USDT payment that is already on another invoice.'],
         'team-payment-claim-held' => ['group' => 'Billing', 'title' => 'Crypto payment claim waiting for a check', 'default' => self::DEFAULT_TEAM, 'critical' => false,
             'when' => 'A customer enters the transaction ID of a USDT payment their invoice was never matched to. Nothing is settled until someone checks it.'],
+        'team-payment-problem' => ['group' => 'Billing', 'title' => 'Card payment refunded, disputed or not usable', 'default' => self::DEFAULT_TEAM, 'critical' => true,
+            'when' => 'A customer\'s card payment is refunded or disputed in Stripe (checked every 30 minutes), or a card was charged and the invoice could not use the money.'],
         'team-kill-switch' => ['group' => 'Trading', 'title' => 'Kill switch switched a coin off', 'default' => self::DEFAULT_TEAM, 'critical' => false,
             'when' => 'The master lost the set number of trades in a row on a coin, so the coin was turned off for everyone.'],
         'trade-failure-summary' => ['group' => 'Trading', 'title' => 'Hourly summary of trades that need a look', 'default' => self::DEFAULT_ALERTS, 'critical' => false,
@@ -49,7 +51,7 @@ class TeamNotices
         'trade-exit-stuck' => ['group' => 'Trading', 'title' => 'A close failed: positions may still be open', 'default' => self::DEFAULT_ALERTS, 'critical' => true,
             'when' => 'At once, when the exchange refuses a close or the bot gives up retrying one.'],
         'risk-alert' => ['group' => 'Trading', 'title' => 'High-risk alert', 'default' => self::DEFAULT_ALERTS, 'critical' => true,
-            'when' => 'At once: a trade reached the wrong accounts, a close failed for good, the kill switch tripped, the master\'s key was refused, a customer\'s card was charged and the invoice could not use it, or the bot engine stopped answering.'],
+            'when' => 'At once: a trade reached the wrong accounts, a close failed for good, the kill switch tripped, the master\'s key was refused, or the bot engine stopped answering.'],
     ];
 
     public const MAX_RECIPIENTS = 20;
