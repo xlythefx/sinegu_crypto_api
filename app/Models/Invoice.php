@@ -22,7 +22,7 @@ class Invoice extends Model
         'unrealized_pnl', 'deposit_amount', 'adjusted_equity', 'capital_flow', 'performance_equity',
         'open_profit_set_aside', 'period_return_pct',
         'hwm_before', 'hwm_after', 'new_realized_profit', 'new_unrealized_profit',
-        'fee_realized', 'fee_unrealized', 'total_fee', 'fee_source', 'status', 'paused_account', 'due_date',
+        'fee_realized', 'fee_unrealized', 'carried_in', 'carried_out', 'total_fee', 'fee_source', 'status', 'paused_account', 'due_date',
         'paid_at', 'payment_provider', 'payment_reference', 'paid_amount',
         'paid_by', 'manual_method', 'payment_note',
     ];
@@ -199,6 +199,17 @@ class Invoice extends Model
         return $this->belongsTo($model, 'account_id')->withTrashed();
     }
 
+    /**
+     * Small fees from earlier months that are PART of this bill's total. 0 on
+     * a month that moved on itself, and on a typed fee (exactly as typed).
+     */
+    public function carriedBilled(): float
+    {
+        return $this->carried_out === null && ($this->fee_source ?? 'pnl') !== 'manual'
+            ? (float) $this->carried_in
+            : 0.0;
+    }
+
     public function isPaid(): bool
     {
         return $this->status === 'paid';
@@ -281,7 +292,8 @@ class Invoice extends Model
             // CLOSED profit, not the month's total: a closed loss with a
             // bigger open gain (open trades are charged nothing) is a $0
             // month on an account that may be above its mark.
-            'below_mark' => $feeCents <= 0 && ! $manual && $realized > 0,
+            // Nor a fee that was too small to bill or that an admin waived.
+            'below_mark' => $feeCents <= 0 && ! $manual && $realized > 0 && $feeRealized + $feeUnrealized <= 0,
             'realized_rate' => $rate($feeRealized, $realized),
             'unrealized_rate' => $rate($feeUnrealized, $unrealized),
             // Same cents the payment endpoints charge, so the amount the browser
@@ -306,6 +318,11 @@ class Invoice extends Model
             'unrealized_pnl' => round($unrealized, 2),
             'fee_realized' => round($feeRealized, 2),
             'fee_unrealized' => round($feeUnrealized, 2),
+            // Small fees from earlier months included in this total, and what
+            // this month passed on because it was under the minimum bill
+            // (InvoiceService::withMinimum). Null = none.
+            'carried_in' => $this->carriedBilled() > 0 ? round($this->carriedBilled(), 2) : null,
+            'carried_out' => $this->carried_out === null ? null : round($f($this->carried_out), 2),
             'deposit_amount' => round($deposit, 2),
             // Net money added (+) or taken out (−) during the month. It moves
             // the high-water mark with it and is never billed as profit, so a

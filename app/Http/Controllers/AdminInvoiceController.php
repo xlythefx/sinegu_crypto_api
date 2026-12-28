@@ -295,6 +295,14 @@ class AdminInvoiceController extends Controller
             $before = round((float) $invoice->total_fee, 2);
             $was = clone $invoice;
             $invoice->total_fee = $validated['total_fee'];
+            // The admin has decided this month's bill, so none of it moves on.
+            $invoice->carried_out = null;
+            // A $0 month is stored 'paid' though nobody paid it. With a fee it
+            // is owed, and never born overdue.
+            if ($was->feeCents() <= 0 && $was->status === 'paid' && $was->paid_at === null) {
+                $invoice->status = 'pending';
+                $invoice->due_date = InvoiceService::manualDueDate((string) $invoice->month_year)->toDateString();
+            }
             // Nothing is owed, so nothing is overdue. Raised again later, it is
             // an ordinary unpaid invoice the pause run can see.
             if ($invoice->feeCents() <= 0 && in_array($invoice->status, ['overdue', 'failed'], true)) {

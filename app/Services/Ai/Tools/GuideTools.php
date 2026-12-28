@@ -137,6 +137,9 @@ final class GuideTools implements Toolset
                     .'month end. That is the rule from the November 2026 invoices on; earlier invoices also billed 6% of '
                     .'unrealized profit. Rates can differ per person — see users. A month is billed only when the account ends it above its high-water mark (its previous best), and then on that month\'s whole closed profit, so '
                     .'a loss must be recovered before fees resume. Profit still open does not raise that mark (from the December 2026 invoices on).',
+                'small_bills' => 'From the December 2026 invoices on, a bill under $'.(float) config('payments.min_invoice_usd')
+                    .' is not sent (0 = every amount is sent): that month is a $0 invoice and the amount moves to the next '
+                    .'month\'s bill. carried_out = moved on from this month; carried_in = earlier small fees included in this total.',
                 'schedule' => 'Invoices are issued on the 1st for the previous month; reminders on the 2nd and 3rd; on the 4th '
                     .'(the due date) unpaid accounts are paused — the bot stops trading them — until paid.',
                 'never_billed' => 'The master and sub-master accounts, staff, demo and test accounts are never invoiced.',

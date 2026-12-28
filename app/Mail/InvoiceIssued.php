@@ -32,6 +32,8 @@ class InvoiceIssued extends PixelMail
         public float $unrealizedFee = 0.0,
         public float $unrealizedRate = 0.0,
         public float $unrealizedProfit = 0.0,
+        /** Fees from earlier months that were too small to bill then, included in $amount. */
+        public float $earlierFees = 0.0,
     ) {
     }
 

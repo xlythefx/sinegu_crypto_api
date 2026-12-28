@@ -33,7 +33,7 @@ class TronEndpointTest extends PaymentTestCase
 
         $this->devId = $this->makeUser(['type' => 'developer']);
         $this->accountId = $this->makeAccount($this->devId, ['enabled' => 0]);
-        $this->invoice = $this->makeInvoice($this->accountId, $this->devId);
+        $this->invoice = $this->makeInvoice($this->accountId, $this->devId, ['paused_account' => true]);
 
         $this->uniId = $this->makeUser();
         $traderAccount = $this->makeAccount($this->uniId);

@@ -112,7 +112,9 @@ class CustomerTimeline
             $fee = $inv->feeCents() / 100;
             $ref = ['invoice_id' => (int) $inv->id];
             if ($fee <= 0) {
-                $add($inv->created_at, 'invoice', 'neutral', "No fee for {$month}", 'The account made no profit above its high-water mark.', $ref);
+                $add($inv->created_at, 'invoice', 'neutral', "No fee for {$month}", $inv->carried_out !== null
+                    ? '$'.number_format((float) $inv->carried_out, 2).' is too small to bill: moved to the next bill.'
+                    : 'The account made no profit above its high-water mark.', $ref);
 
                 continue;
             }

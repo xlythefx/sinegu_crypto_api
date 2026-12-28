@@ -51,6 +51,8 @@ class MonthFeeEstimate
         $rows = [];
         $total = 0.0;
         $counted = 0;
+        $earlier = 0.0;
+        $small = false;
         try {
             foreach (ExchangeSchema::supported() as $venue) {
                 if (! InvoiceService::canInvoice($venue) || ($exchange !== 'all' && $exchange !== $venue)) {
@@ -60,7 +62,11 @@ class MonthFeeEstimate
                 $amount = 0.0;
                 $here = 0;
                 foreach (($schema->accountModel)::where('uni_id', $user->uni_id)->where('demo', 0)->where('is_sandbox', 0)->get() as $account) {
-                    $amount += (float) $this->invoices->computeForAccount($account, $month, $rates, $venue)['total_fee'];
+                    $bill = $this->invoices->computeForAccount($account, $month, $rates, $venue);
+                    // What is building up, also while it is still too small to bill.
+                    $amount += (float) ($bill['carried_out'] ?? $bill['total_fee']);
+                    $earlier += (float) $bill['carried_in'];
+                    $small = $small || $bill['carried_out'] !== null;
                     $here++;
                 }
                 if ($here > 0) {
@@ -85,6 +91,8 @@ class MonthFeeEstimate
             'billed' => true,
             'note' => $counted
                 ? 'If the month ended now: '.(float) $rates['realized'].'% of the profit after fees, only if the account is above its high-water mark.'
+                    .($earlier > 0 ? ' Includes $'.number_format($earlier, 2).' of small fees from earlier months.' : '')
+                    .($small ? ' A bill under $'.(float) config('payments.min_invoice_usd').' is not sent: it moves to the next month.' : '')
                 : 'No live account on a billed exchange.',
         ];
     }

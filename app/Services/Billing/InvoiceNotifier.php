@@ -45,6 +45,7 @@ class InvoiceNotifier
             unrealizedFee: round((float) $invoice->fee_unrealized, 2),
             unrealizedRate: (float) ($c->unrealized_percentage ?? \App\Models\UserCredential::DEFAULT_UNREALIZED_PERCENTAGE),
             unrealizedProfit: round((float) $invoice->new_unrealized_profit, 2),
+            earlierFees: round($invoice->carriedBilled(), 2),
         ));
     }
 

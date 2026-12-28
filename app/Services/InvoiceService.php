@@ -97,8 +97,13 @@ class InvoiceService
         $existing = Invoice::where($key)->first();
 
         // Regenerating a month refreshes the figures but must never wipe a real
-        // payment — a paid row keeps its status and its provenance.
-        if (! $existing || $existing->status !== 'paid') {
+        // payment — a paid row keeps its status and its provenance. A $0 month
+        // is stored 'paid' too, but nobody paid it: with a fee now, it is owed.
+        if ($existing && $existing->status === 'paid' && $existing->feeCents() > 0) {
+            // Paid in full, so no part of it may move to the next bill.
+            $attributes['total_fee'] = $attributes['carried_out'] ?? $attributes['total_fee'];
+            $attributes['carried_out'] = null;
+        } else {
             $attributes['status'] = $attributes['total_fee'] > 0 ? 'pending' : 'paid';
         }
 
@@ -163,6 +168,9 @@ class InvoiceService
             'fee_realized' => 0,
             'fee_unrealized' => 0,
             'total_fee' => round($amount, 2),
+            // Exactly the typed amount, so small fees from earlier months are
+            // not in it: they keep waiting for the next month's bill.
+            'carried_out' => $attributes['carried_in'],
             'fee_source' => 'manual',
             'status' => 'pending',
             'due_date' => self::manualDueDate($monthYear)->toDateString(),
@@ -251,7 +259,31 @@ class InvoiceService
             'capital_flow' => $snap['capitalFlow'],
             'hwm_before' => $hwmBefore,
             'due_date' => $dueDate->toDateString(),
-        ] + $hwm;
+        ] + self::withMinimum($hwm['total_fee'], (float) $prior?->carried_out) + $hwm;
+    }
+
+    /**
+     * The smallest bill (`payments.min_invoice_usd`, $5; 0 = off): a month's
+     * fee plus what is still waiting from earlier months is billed once the
+     * two together reach it. Under it the month is a $0 invoice, and the whole
+     * amount moves on. So a customer pays the same money in fewer payments,
+     * and a small fee can never pause anyone.
+     *
+     * Always worked out from the month BEFORE's row, so making a month again
+     * never adds the amount twice.
+     *
+     * @return array{total_fee: float, carried_in: ?float, carried_out: ?float}
+     */
+    public static function withMinimum(float $fee, float $waiting): array
+    {
+        $due = round($fee + $waiting, 8);
+        $small = $due > 0 && round($due, 2) < (float) config('payments.min_invoice_usd', 0);
+
+        return [
+            'total_fee' => $small ? 0.0 : $due,
+            'carried_in' => $waiting > 0 ? $waiting : null,
+            'carried_out' => $small ? $due : null,
+        ];
     }
 
     /**

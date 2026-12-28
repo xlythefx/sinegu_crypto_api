@@ -124,8 +124,9 @@ final class MoneyTools implements Toolset
                 continue;
             }
             $row['state'] = match (true) {
-                $row['status'] === 'paid' => 'paid',
+                // First: a $0 month is stored 'paid' though nobody paid anything.
                 $row['total_fee'] <= 0 => 'nothing owed',
+                $row['status'] === 'paid' => 'paid',
                 $row['is_overdue'] => 'overdue',
                 default => 'unpaid, not yet due',
             };

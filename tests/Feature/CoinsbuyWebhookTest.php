@@ -68,7 +68,7 @@ class CoinsbuyWebhookTest extends PaymentTestCase
 
     public function test_paid_deposit_settles_and_reenables_the_account(): void
     {
-        [$invoice, $accountId] = $this->seedInvoice([], ['enabled' => 0]);
+        [$invoice, $accountId] = $this->seedInvoice(['paused_account' => true], ['enabled' => 0]);
 
         $this->sendCallback($this->coinsbuyPayload([
             'tracking_id' => $this->tracking($invoice->id),

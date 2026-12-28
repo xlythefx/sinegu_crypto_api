@@ -138,6 +138,8 @@ class EngineInvoiceController extends Controller
                     'emailed' => $emailed,
                     'invoice_id' => $invoice->id,
                     'total_fee' => round((float) $invoice->total_fee, 2),
+                    // Under the minimum bill: waiting for next month's.
+                    'carried_out' => $invoice->carried_out === null ? null : round((float) $invoice->carried_out, 2),
                     'status' => $invoice->status,
                     'due_date' => $invoice->due_date instanceof Carbon
                         ? $invoice->due_date->toDateString()
@@ -182,6 +184,7 @@ class EngineInvoiceController extends Controller
                 'created' => count($created),
                 'billed' => count($billed),
                 'zero_fee' => count($created) - count($billed),
+                'moved_to_next_month' => count(array_filter($created, fn ($c) => $c['carried_out'] !== null)),
                 'skipped' => count($skipped) + count($disconnected),
                 'failed' => count($failed),
                 'amount' => round(array_sum(array_column($billed, 'total_fee')), 2),

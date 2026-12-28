@@ -616,11 +616,15 @@ class AdminInsights
                 'rate' => $rate,
                 'hwm' => round((float) $inv['hwm_before'], 2),
                 'equity' => round((float) $inv['performance_equity'], 2),
-                'fee' => round((float) $inv['fee_realized'], 2),
+                // Small fees from earlier months are in the bill; under the
+                // minimum nothing is billed and the whole amount moves on.
+                'fee' => $inv['carried_out'] !== null ? 0.0 : round((float) $inv['fee_realized'] + (float) $inv['carried_in'], 2),
+                'moves_on' => $inv['carried_out'] === null ? null : round((float) $inv['carried_out'], 2),
                 // performance_equity, not equity_end: the same test the invoice
                 // makes, with this month's deposits/withdrawals set aside.
                 'status' => $realized <= 0 ? 'no_profit'
-                    : ((float) $inv['performance_equity'] > (float) $inv['hwm_before'] ? 'billable' : 'below_hwm'),
+                    : ((float) $inv['performance_equity'] <= (float) $inv['hwm_before'] ? 'below_hwm'
+                        : ($inv['carried_out'] !== null ? 'small' : 'billable')),
             ];
         })->filter()->sortByDesc(fn ($r) => [$r['fee'], $r['realized_pnl']])->values();
 

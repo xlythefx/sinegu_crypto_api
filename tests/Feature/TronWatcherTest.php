@@ -33,7 +33,7 @@ class TronWatcherTest extends PaymentTestCase
 
         $this->uniId = $this->makeUser();
         $this->accountId = $this->makeAccount($this->uniId, ['enabled' => 0]);
-        $this->invoice = $this->makeInvoice($this->accountId, $this->uniId);
+        $this->invoice = $this->makeInvoice($this->accountId, $this->uniId, ['paused_account' => true]);
     }
 
     private function scan(array $arguments = []): \Illuminate\Testing\PendingCommand

@@ -92,7 +92,7 @@ class EngineCacheInvalidationTest extends PaymentTestCase
     {
         Http::fake([self::ENGINE.'/*' => Http::response(['success' => true], 200)]);
         $uniId = $this->makeUser();
-        $invoice = $this->makeInvoice($this->makeAccount($uniId, ['enabled' => 0]), $uniId);
+        $invoice = $this->makeInvoice($this->makeAccount($uniId, ['enabled' => 0]), $uniId, ['paused_account' => true]);
 
         $this->assertTrue(app(\App\Services\InvoiceService::class)->settle($invoice, 'manual'));
 
