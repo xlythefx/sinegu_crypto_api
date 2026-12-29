@@ -193,8 +193,9 @@ class DashboardController extends Controller
     /**
      * GET /api/binance/positions?exchange=
      * Current open positions for the authenticated user on every connected
-     * account, each row stamped `exchange`. The path keeps its historical
-     * name; the rows have not been Binance-only since MEXC landed.
+     * account, each row stamped `exchange` and `strategy` (what opened it).
+     * The path keeps its historical name; the rows have not been Binance-only
+     * since MEXC landed.
      */
     public function openPositions(Request $request): JsonResponse
     {
@@ -210,7 +211,13 @@ class DashboardController extends Controller
                 'entry_price', 'mark_price', 'unrealized_profit', 'notional',
                 'update_time',
             ],
-        )->map(function (object $row) {
+        );
+        // Which strategy opened each one, so the page's strategy filter can
+        // narrow open positions too (it narrowed closed trades only until
+        // 2026-12-29). Null = no strategy on record.
+        $openedBy = UserStatsService::openStrategyTags($rows);
+        $rows = $rows->map(function (object $row) use ($openedBy) {
+            $row->strategy = $openedBy[UserStatsService::openSlot($row)] ?? null;
             // The account's API key joins a row to its account; the page has
             // no use for it, and it is a credential half (2026-12-19 audit:
             // it was sent on every row, into every HAR file and screenshot).

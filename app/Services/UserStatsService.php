@@ -284,12 +284,16 @@ class UserStatsService
      * ONE basis: `pnl_gross` (before exchange fees) or `pnl_net` (after), the
      * fields withFeeBasis() stamps. A trade that won on price and lost only
      * through its fee is a win on one basis and a loss on the other, so the
-     * two sets differ by more than the fee total.
+     * two sets differ by more than the fee total. A close whose result is not
+     * in yet (NULL) counts in none of them.
      *
      * @return array{win_rate: ?float, profit_factor: ?float, expectancy: ?float, avg_rr: ?float}
      */
     public static function tradeRatios(Collection $past, string $field): array
     {
+        // Counted, a close still waiting for its P&L pulled the win rate down
+        // until the figure arrived (2026-12-29).
+        $past = $past->whereNotNull($field);
         $wins = $past->where($field, '>', 0);
         $losses = $past->where($field, '<', 0);
         $won = (float) $wins->sum($field);

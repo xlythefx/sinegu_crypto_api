@@ -200,6 +200,42 @@ class DashboardExchangeFilterTest extends EngineTestCase
         $this->assertSame('BTCUSDT', $onlyMexc[0]['symbol']);
     }
 
+    /**
+     * The Positions page's strategy filter narrowed only the closed trades:
+     * an open position named no strategy, so "Gamma" kept everyone else's
+     * unrealized P&L in the Total (2026-12-29).
+     */
+    public function test_an_open_position_names_the_strategy_that_opened_it(): void
+    {
+        DB::table('open_strategies')->insert([
+            ['exchange' => 'binance', 'api_key' => 'binance-key', 'symbol' => 'ETHUSDT', 'position_side' => 'LONG', 'strategy' => 'ABCD-v1'],
+            // Another side, and another account's coin: neither may be borrowed.
+            ['exchange' => 'mexc', 'api_key' => 'mexc-key', 'symbol' => 'BTCUSDT', 'position_side' => 'SHORT', 'strategy' => 'Wrong side'],
+            ['exchange' => 'binance', 'api_key' => 'someone-else', 'symbol' => 'BTCUSDT', 'position_side' => 'LONG', 'strategy' => 'Wrong account'],
+        ]);
+
+        $open = $this->getJson('/api/binance/positions')->assertOk()->json('positions');
+
+        $this->assertSame(['BTCUSDT' => null, 'ETHUSDT' => 'ABCD-v1'], array_column($open, 'strategy', 'symbol'));
+        // The key that finds the tag still never leaves the server.
+        $this->assertArrayNotHasKey('api_key', $open[0]);
+        $this->assertArrayNotHasKey('api_key', $open[1]);
+    }
+
+    /** A close whose result is not in yet is no result: it must not pull the win rate down (2026-12-29). */
+    public function test_a_close_waiting_for_its_result_is_left_out_of_the_win_rate(): void
+    {
+        $this->close('binance', 'binance-key', 'ETHUSDT', 1, '2026-06-03 10:00:00');
+        DB::table('binance_pastpositions')->where('closed_at', '2026-06-03 10:00:00')->update(['realized_pnl' => null]);
+
+        $m = $this->summary()['metrics'];
+
+        $this->assertSame(3, $m['trades']);            // it did close
+        $this->assertEquals(100, $m['win_rate']);      // two results in, both wins
+        $this->assertEquals(100, $m['win_rate_net']);
+        $this->assertEquals(23.5, $m['expectancy']);   // (40 + 7) / 2
+    }
+
     public function test_a_binance_key_is_never_looked_up_in_the_mexc_tables(): void
     {
         // Same api_key string on both venues (cannot happen — keys are venue
