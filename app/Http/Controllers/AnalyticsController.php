@@ -238,13 +238,14 @@ class AnalyticsController extends Controller
             ->sortKeys();
         foreach ($byMonth as $month => $rows) {
             $wins = $rows->where('pnl_gross', '>', 0)->count();
+            $settled = $rows->whereNotNull('pnl_gross')->count();
             $monthly[] = [
                 'month' => $month,
                 'pnl' => round((float) $rows->sum('pnl_gross'), 2),
                 'pnl_net' => round((float) $rows->sum('pnl_net'), 2),
                 'fees' => round((float) $rows->sum('pnl_fee'), 2),
                 'trades' => $rows->count(),
-                'win_rate' => $rows->count() ? round($wins / $rows->count() * 100, 2) : 0.0,
+                'win_rate' => $settled ? round($wins / $settled * 100, 2) : 0.0,
             ];
         }
 
@@ -406,12 +407,16 @@ class AnalyticsController extends Controller
 
     /**
      * Win / loss figures of the closed trades in view on one basis:
-     * `pnl_gross` (before exchange fees) or `pnl_net` (after).
+     * `pnl_gross` (before exchange fees) or `pnl_net` (after). A close still
+     * waiting for its result counts as a trade (`pending`) and in no figure
+     * worked out from results, like UserStatsService::tradeRatios.
      *
      * @return array<string, int|float|null>
      */
     private function quality(Collection $past, string $field): array
     {
+        $trades = $past->count();
+        $past = $past->whereNotNull($field);
         $wins = $past->where($field, '>', 0);
         $losses = $past->where($field, '<', 0);
         $won = (float) $wins->sum($field);
@@ -422,10 +427,11 @@ class AnalyticsController extends Controller
             // Every closed trade, breakeven ones included (2026-12-05): the
             // card printed wins + losses, so a trade that closed at exactly
             // $0 vanished from "Total Trades" (284 against 289 elsewhere).
-            'trades' => $count,
+            'trades' => $trades,
             'wins' => $wins->count(),
             'losses' => $losses->count(),
             'even' => $count - $wins->count() - $losses->count(),
+            'pending' => $trades - $count,
             'win_rate' => $count ? round($wins->count() / $count * 100, 2) : 0.0,
             'profit_factor' => $lost > 0 ? round($won / $lost, 2) : null,
             'avg_win' => $wins->count() ? round($won / $wins->count(), 2) : 0.0,

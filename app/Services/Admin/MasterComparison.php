@@ -191,7 +191,9 @@ class MasterComparison
         );
         $dayPcts = array_column($measured, 'pct');
         $n = $inWindow->count();
-        $wins = $inWindow->filter(fn ($t) => (float) ($t->pnl_net ?? 0) > 0)->count();
+        // A close still waiting for its result is a trade, not a loss.
+        $settled = $inWindow->whereNotNull('pnl_net');
+        $wins = $settled->where('pnl_net', '>', 0)->count();
 
         return [
             'summary' => [
@@ -202,7 +204,7 @@ class MasterComparison
                 'pct' => $n === 0 ? 0.0 : $period['pct'],
                 'trades' => $n,
                 'wins' => $wins,
-                'win_rate' => $n ? round($wins / $n * 100, 1) : null,
+                'win_rate' => $settled->isEmpty() ? null : round($wins / $settled->count() * 100, 1),
                 'best_day' => $dayPcts ? max($dayPcts) : null,
                 'worst_day' => $dayPcts ? min($dayPcts) : null,
             ],

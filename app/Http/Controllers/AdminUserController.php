@@ -310,6 +310,8 @@ class AdminUserController extends Controller
         $grossWin = (float) $wins->sum('realized_pnl');
         $grossLoss = abs((float) $losses->sum('realized_pnl'));
         $tradeCount = $past->count();
+        // A close still waiting for its result is a trade, not a loss.
+        $settled = $past->whereNotNull('realized_pnl')->count();
 
         $dailyTotals = $past
             ->groupBy(fn ($p) => substr((string) $p->closed_at, 0, 10))
@@ -334,7 +336,7 @@ class AdminUserController extends Controller
                 'total_trades' => $tradeCount,
                 'wins' => $wins->count(),
                 'losses' => $losses->count(),
-                'win_rate' => $tradeCount ? round($wins->count() / $tradeCount * 100, 1) : null,
+                'win_rate' => $settled ? round($wins->count() / $settled * 100, 1) : null,
                 'profit_factor' => $grossLoss > 0 ? round($grossWin / $grossLoss, 2) : null,
                 'max_win_streak_days' => $streaks['max_win_streak_days'],
                 'max_loss_streak_days' => $streaks['max_loss_streak_days'],
@@ -517,6 +519,8 @@ class AdminUserController extends Controller
                 // along so an admin looking at a trade sees the same breakdown
                 // the customer does rather than a number they cannot reconcile.
                 'realized_pnl' => round((float) ($t->realized_pnl ?? 0), 2),
+                // The exchange has not reported it yet: the 0 above is "unknown".
+                'result_pending' => $t->realized_pnl === null,
                 'exchange_fee' => $t->exchange_fee === null ? null : round((float) $t->exchange_fee, 2),
                 'fee_source' => $t->fee_source,
                 // LONG / SHORT; `side` is the closing order (BUY closes a short).

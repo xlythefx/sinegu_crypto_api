@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Invoice;
 use App\Models\UserCredential;
+use App\Services\Analytics\StrategyBreakdown;
 use App\Services\Exchanges\ExchangeSchema;
 use App\Services\Pnl\TradingFee;
 use App\Services\Returns\ReturnCalculator;
@@ -536,7 +537,8 @@ class UserStatsService
             fn (array $row) => $row + ['strategy' => $latest[$row['id']] ?? null],
             $groupSeries($past->groupBy(fn ($p) => self::coinKey($p->symbol))),
         );
-        $byStrategy = $groupSeries($past->groupBy(fn ($p) => $p->strategy ?? 'Manual'));
+        // "Untagged", every other page's word for no strategy (it said "Manual").
+        $byStrategy = $groupSeries($past->groupBy(fn ($p) => StrategyBreakdown::key($p->strategy)));
 
         // ---- High-water mark & commissions ----------------------------
         // Invoices are already per exchange (the unified table's

@@ -857,17 +857,19 @@ class AdminInsights
     /**
      * Win rate and dollars. No % (2026-12-01): it divided by TODAY's balance,
      * a second way of measuring a return that nothing showed; every % comes
-     * from ReturnCalculator.
+     * from ReturnCalculator. A close still waiting for its result is left out
+     * of the win rate.
      *
      * @return array{win_rate: float|null, pnl: float}
      */
     private function tradeStats(Collection $trades): array
     {
-        $n = $trades->count();
-        $pnl = (float) $trades->sum(fn ($t) => (float) ($t['realized_pnl'] ?? 0));
+        $settled = $trades->filter(fn ($t) => ($t['realized_pnl'] ?? null) !== null);
+        $n = $settled->count();
+        $pnl = (float) $settled->sum(fn ($t) => (float) $t['realized_pnl']);
 
         return [
-            'win_rate' => $n ? round($trades->filter(fn ($t) => (float) ($t['realized_pnl'] ?? 0) > 0)->count() / $n * 100, 1) : null,
+            'win_rate' => $n ? round($settled->filter(fn ($t) => (float) $t['realized_pnl'] > 0)->count() / $n * 100, 1) : null,
             'pnl' => round($pnl, 2),
         ];
     }

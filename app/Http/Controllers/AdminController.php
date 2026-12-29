@@ -209,6 +209,8 @@ class AdminController extends Controller
                 // Net of the exchange's commission (which rides along beside
                 // it) from TradingFee::NET_SINCE on; gross, null fee, before.
                 'realized_pnl' => round((float) ($t->realized_pnl ?? 0), 2),
+                // The exchange has not reported it yet: the 0 above is "unknown".
+                'result_pending' => $t->realized_pnl === null,
                 'exchange_fee' => $t->exchange_fee === null ? null : round((float) $t->exchange_fee, 2),
                 'fee_source' => $t->fee_source,
                 // The TRADE's direction (LONG / SHORT). `side` is the order that

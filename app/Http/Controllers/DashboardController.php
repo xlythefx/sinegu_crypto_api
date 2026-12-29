@@ -119,11 +119,13 @@ class DashboardController extends Controller
     /**
      * One asset's trade figures on one basis: `pnl_gross` (before exchange
      * fees) or `pnl_net` (after). `profit_factor` null = no losing trade yet.
+     * A close still waiting for its result counts in none of them.
      *
      * @return array<string, int|float|null>
      */
     private function assetStats(Collection $trades, string $field): array
     {
+        $trades = $trades->whereNotNull($field);
         $wins = [];
         $losses = [];
         $cumulative = 0.0;
