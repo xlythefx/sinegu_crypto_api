@@ -130,6 +130,8 @@ final class GuideTools implements Toolset
                     .'"manual" = typed by an admin; "none recorded" = before 11 Sep 2026.',
                 'trades_vs_entries' => '"trades" counts closed positions; "entries" counts the entries they held (a 3-entry '
                     .'stack closed at once is 1 trade, 3 entries). The public Telegram recap counts entries.',
+                'win_or_loss' => 'result says how a trade ended: win, loss, even (exactly 0, neither) or pending (the exchange has '
+                    .'not reported it). The win rate counts wins and losses only.',
                 'deposits' => 'Deposits and withdrawals are never profit or loss.',
             ],
             'billing_rules' => [

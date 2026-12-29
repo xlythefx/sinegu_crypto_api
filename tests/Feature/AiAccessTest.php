@@ -314,6 +314,32 @@ class AiAccessTest extends EngineTestCase
         $this->assertSame('Juan Futures', $listed['trades'][0]['account']);
     }
 
+    /** Same rule as every screen: exactly 0 is neither a win nor a loss, and a close with no result is in no ratio. */
+    public function test_a_close_at_exactly_zero_is_neither_a_win_nor_a_loss(): void
+    {
+        $uni = $this->makeUser(['name' => 'Zero Case']);
+        $key = DB::table('binance_accounts')->find($this->makeAccount($uni, ['name' => 'zero main']))->api_key;
+        // 0.004 prints as 0.00 but is still a win: the stored figure decides, not the rounded one.
+        foreach ([2.0, 0.004, -1.0, 0.0, null] as $i => $pnl) {
+            DB::table('binance_pastpositions')->insert([
+                'api_key' => $key, 'uni_id' => $uni, 'symbol' => 'LTCUSDT', 'position_side' => 'LONG', 'position_amt' => 1,
+                'increments_closed' => 1, 'entry_price' => 90, 'exit_price' => 95, 'realized_pnl' => $pnl, 'exchange_fee' => null,
+                'side' => 'SELL', 'order_id' => 900 + $i, 'closed_at' => now()->subDay()->toDateTimeString(),
+                'close_source' => 'bot', 'is_sandbox' => 0, 'created_at' => now(),
+            ]);
+        }
+
+        $out = $this->tool('closed_trades', ['owner' => 'zero case']);
+        $totals = $out['totals'];
+
+        $this->assertSame([5, 2, 1, 1, 1], [$totals['trades'], $totals['wins'], $totals['losses'], $totals['even'], $totals['pending']]);
+        $this->assertSame(66.7, $totals['win_rate_pct']);
+        $this->assertEqualsCanonicalizing(['win', 'win', 'loss', 'even', 'pending'], array_column($out['trades'], 'result'));
+
+        $ltc = collect($this->tool('asset_performance')['coins'])->firstWhere('coin', 'LTC');
+        $this->assertSame([2, 1, 1, 1], [$ltc['customers']['wins'], $ltc['customers']['losses'], $ltc['customers']['even'], $ltc['customers']['pending']]);
+    }
+
     /** The sub-master is a house account on its own signals: its own who, feed and column, never staff. */
     public function test_the_sub_master_is_told_apart_from_the_master_and_staff(): void
     {

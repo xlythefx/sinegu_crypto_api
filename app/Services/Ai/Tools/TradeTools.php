@@ -297,6 +297,14 @@ final class TradeTools implements Toolset
             'fee' => $fee === null ? null : round($fee, 2),
             'pnl_before_fees' => $pnl === null ? null : round($pnl + ($fee ?? 0.0), 2),
             'fee_basis' => $r->fee_source ?? 'none recorded',
+            // From the stored figure, not the rounded one above. Same rule as
+            // UserStatsService::tradeRatios: exactly 0 is neither.
+            'result' => match (true) {
+                $pnl === null => 'pending',
+                $pnl > 0 => 'win',
+                $pnl < 0 => 'loss',
+                default => 'even',
+            },
             'closed_at' => Carbon::parse($r->closed_at, 'UTC')->toIso8601String(),
             'closed_by' => $r->close_source ?? 'unknown',
             'strategy' => $r->strategy,
@@ -313,8 +321,7 @@ final class TradeTools implements Toolset
     {
         $trades = 0;
         $entries = 0;
-        $wins = 0;
-        $losses = 0;
+        $results = ['win' => 0, 'loss' => 0, 'even' => 0, 'pending' => 0];
         $pnl = 0.0;
         $fees = 0.0;
         $before = 0.0;
@@ -323,11 +330,11 @@ final class TradeTools implements Toolset
         foreach ($rows as $r) {
             $trades++;
             $entries += $r['entries_closed'] ?? 1;
+            $results[$r['result']]++;
             if ($r['pnl_after_fees'] === null) {
                 continue;
             }
             $p = $r['pnl_after_fees'];
-            $p > 0 ? $wins++ : $losses++;
             $pnl += $p;
             $fees += $r['fee'] ?? 0.0;
             $before += $r['pnl_before_fees'];
@@ -335,12 +342,16 @@ final class TradeTools implements Toolset
             $worst = $worst === null ? $p : min($worst, $p);
         }
 
+        $decided = $results['win'] + $results['loss'];
+
         return [
             'trades' => $trades,
             'entries' => $entries,
-            'wins' => $wins,
-            'losses' => $losses,
-            'win_rate_pct' => $wins + $losses > 0 ? round($wins / ($wins + $losses) * 100, 1) : null,
+            'wins' => $results['win'],
+            'losses' => $results['loss'],
+            'even' => $results['even'],
+            'pending' => $results['pending'],
+            'win_rate_pct' => $decided > 0 ? round($results['win'] / $decided * 100, 1) : null,
             'pnl_after_fees' => round($pnl, 2),
             'fees' => round($fees, 2),
             'pnl_before_fees' => round($before, 2),
