@@ -42,7 +42,7 @@ class DevBotSetting extends Model
 
     public static function current(): self
     {
-        return self::query()->firstOrCreate(['id' => 1], ['disabled_kinds' => [], 'agent_paused' => false, 'auto_investigate' => true]);
+        return self::query()->firstOrCreate(['id' => 1], ['disabled_kinds' => [], 'agent_paused' => false, 'auto_investigate' => false]);
     }
 
     public function isMuted(): bool
@@ -62,13 +62,13 @@ class DevBotSetting extends Model
         }
     }
 
-    /** Start the PC agent by itself on a NEW kind of error (Admin → Error Bot switch, default on). */
+    /** Start the PC agent by itself on a NEW kind of error (Admin → Error Bot switch, default off: the owner taps Investigate). */
     public static function autoInvestigate(): bool
     {
         try {
             $s = self::current();
 
-            return (bool) ($s->auto_investigate ?? true) && ! $s->agent_paused;
+            return (bool) ($s->auto_investigate ?? false) && ! $s->agent_paused;
         } catch (Throwable) {
             return false;
         }

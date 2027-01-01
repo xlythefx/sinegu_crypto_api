@@ -634,6 +634,65 @@ class DevBotTest extends EngineTestCase
         $this->assertStringContainsString('Test message', collect($this->sent('sendMessage'))->last()['text']);
     }
 
+    // ---- asks before it fixes ---------------------------------------------------
+
+    private function proposed(array $proposal = []): \App\Models\DevBotJob
+    {
+        config(['services.dev_bot.agent_key' => self::AGENT_KEY]);
+        $this->say('why did the LTC buy skip?');
+        $id = $this->agent('POST', '/claim')->json('job.id');
+        $this->agent('POST', "/jobs/{$id}/finish", ['ok' => true, 'summary' => 'The <step> is rounded up.',
+            'proposal' => $proposal + ['plan' => 'Floor the size in SizeMath.', 'warning' => 'api: 2 uncommitted files', 'folders' => 'abc123']])->assertOk();
+
+        return \App\Models\DevBotJob::findOrFail($id);
+    }
+
+    public function test_a_proposed_fix_waits_for_the_owners_tap_and_queues_once(): void
+    {
+        $job = $this->proposed();
+        $this->assertSame(1, \App\Models\DevBotJob::count()); // proposing is not fixing
+        $sent = collect($this->sent('sendMessage'))->last();
+        $this->assertStringContainsString('Floor the size in SizeMath.', $sent['text']);
+        $this->assertStringContainsString('api: 2 uncommitted files', $sent['text']);
+        $this->assertStringContainsString('No code is changed yet', $sent['text']);
+        $this->assertSame("fx:{$job->id}:go", $sent['reply_markup']['inline_keyboard'][0][0]['callback_data']);
+
+        $this->tap("fx:{$job->id}:go", from: '999')->assertOk(); // a stranger
+        $this->assertSame(1, \App\Models\DevBotJob::count());
+
+        $this->tap("fx:{$job->id}:go")->assertOk();
+        $this->tap("fx:{$job->id}:go")->assertOk();
+        $this->tap("fx:{$job->id}:no")->assertOk();
+        $fix = \App\Models\DevBotJob::where('source', 'fix')->sole();
+        $this->assertSame('fix', $fix->context['kind']);
+        $this->assertSame('Floor the size in SizeMath.', $fix->context['plan']);
+        $this->assertSame('The <step> is rounded up.', $fix->context['findings']);
+        $this->assertSame('abc123', $fix->context['folders']);
+        $this->assertArrayNotHasKey('proposal', $fix->context);
+        $this->agent('POST', '/claim')->assertOk()->assertJsonPath('job.context.kind', 'fix');
+    }
+
+    public function test_not_now_changes_nothing_and_a_failed_job_proposes_nothing(): void
+    {
+        $job = $this->proposed();
+        $this->tap("fx:{$job->id}:no")->assertOk();
+        $this->tap("fx:{$job->id}:go")->assertOk(); // answered already
+        $this->assertSame(1, \App\Models\DevBotJob::count());
+
+        $this->say('and LTC?');
+        $id = $this->agent('POST', '/claim')->json('job.id');
+        $this->agent('POST', "/jobs/{$id}/finish", ['ok' => false, 'summary' => 'x', 'proposal' => ['plan' => 'y']])->assertOk();
+        $this->assertArrayNotHasKey('reply_markup', collect($this->sent('sendMessage'))->last()->data());
+    }
+
+    public function test_a_new_install_asks_before_investigating(): void
+    {
+        DevBotSetting::query()->delete();
+        $this->signal(['category' => 'signal', 'ticker' => 'LTCUSDT', 'details' => [['account' => 'x', 'status' => 'failed', 'error' => 'boom']]]);
+        $this->assertSame(0, \App\Models\DevBotJob::count());
+        $this->assertSame('🤖 Investigate on my PC', $this->sent('sendMessage')[0]['reply_markup']['inline_keyboard'][0][0]['text']);
+    }
+
     // ---- auto-investigate + memory ----------------------------------------------
 
     public function test_a_new_kind_of_problem_starts_the_agent_by_itself_once(): void

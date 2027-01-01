@@ -150,7 +150,7 @@ class AdminDevBotController extends Controller
         if (! in_array($job->status, [DevBotJob::DONE, DevBotJob::FAILED, DevBotJob::CANCELLED], true)) {
             return response()->json(['error' => 'STILL_RUNNING', 'message' => 'That job has not finished yet.'], 409);
         }
-        $new = $this->jobs->queue($job->prompt, $job->source, $job->context ?? []);
+        $new = $this->jobs->queue($job->prompt, $job->source, \Illuminate\Support\Arr::except($job->context ?? [], ['proposal']));
 
         return response()->json(['success' => true, 'job_id' => $new->id]);
     }
@@ -202,7 +202,7 @@ class AdminDevBotController extends Controller
             'disabled_kinds' => array_values((array) ($s->disabled_kinds ?? [])),
             'muted_until' => $s->isMuted() ? $s->muted_until->toIso8601String() : null,
             'agent_paused' => (bool) $s->agent_paused,
-            'auto_investigate' => (bool) ($s->auto_investigate ?? true),
+            'auto_investigate' => (bool) ($s->auto_investigate ?? false),
             'updated_by' => $s->updated_by_name,
             'updated_at' => $s->updated_at?->toIso8601String(),
         ];

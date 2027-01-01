@@ -58,7 +58,7 @@ class DevBotAgentController extends Controller
         return response()->json(['ok' => true]);
     }
 
-    /** POST /api/devbot/agent/jobs/{id}/finish {ok, summary, links[]} */
+    /** POST /api/devbot/agent/jobs/{id}/finish {ok, summary, links[], memory?, proposal?} */
     public function finish(Request $request, int $id): JsonResponse
     {
         if (! $this->authorised($request)) {
@@ -75,9 +75,14 @@ class DevBotAgentController extends Controller
             'memory.title' => ['required_with:memory', 'string', 'max:200'],
             'memory.body' => ['required_with:memory', 'string', 'max:6000'],
             'memory.replaces_id' => ['nullable', 'integer'],
+            // A code change the agent wants to make: it waits for the owner's tap.
+            'proposal' => ['nullable', 'array'],
+            'proposal.plan' => ['required_with:proposal', 'string', 'max:4000'],
+            'proposal.warning' => ['nullable', 'string', 'max:2000'],
+            'proposal.folders' => ['nullable', 'string', 'max:64'],
         ]);
         $job = DevBotJob::where('status', DevBotJob::WORKING)->findOrFail($id);
-        $this->jobs->finish($job, (bool) $data['ok'], $data['summary'], $data['links'] ?? [], $data['memory'] ?? null);
+        $this->jobs->finish($job, (bool) $data['ok'], $data['summary'], $data['links'] ?? [], $data['memory'] ?? null, $data['proposal'] ?? null);
 
         return response()->json(['ok' => true]);
     }

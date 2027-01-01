@@ -25,7 +25,7 @@ use Illuminate\Support\Str;
  *     finds the bot is told it is private, and nothing runs.
  *
  * Buttons: da = add a coin, dj / dw / dx = investigate (a signal, a failing
- * service check, a server error), dd = deploy, jt = hand a status question to
+ * service check, a server error), fx = write the proposed fix, dd = deploy, jt = hand a status question to
  * the PC agent. Every accepted call answers 200, even for an update it
  * ignores: anything else makes Telegram re-deliver it for hours.
  */
@@ -102,6 +102,17 @@ class DevBotWebhookController extends Controller
             return;
         }
 
+        // The agent found the cause and proposed a code change: may it write it?
+        if (preg_match('/^fx:(\d+):(go|no)$/', $data, $m)) {
+            $r = $this->jobs->fixTap((int) $m[1], $m[2], $who);
+            if ($r['html'] !== null && $messageId > 0) {
+                $this->telegram->edit($messageId, $r['html']);
+            }
+            $this->telegram->answer($id, $r['toast']);
+
+            return;
+        }
+
         // Investigate: a signal problem, a failing service check, a server error.
         if (preg_match('/^dj:(\d+):([a-z_]{1,40})$/', $data, $m)) {
             $log = TradeLog::find((int) $m[1]);
@@ -166,7 +177,7 @@ class DevBotWebhookController extends Controller
                 'I message you when something breaks: a refused trade, a server error, a stopped service, a serious alert.',
                 '',
                 '• /status — is everything running? (engine, crypto payment listener, invoicing, scheduled jobs, disk)',
-                '• Type any question or fix, e.g. “why did the LTC buy at 14:15 skip?” — your PC agent looks into it.',
+                '• Type any question or fix, e.g. “why did the LTC buy at 14:15 skip?” — your PC agent looks into it, and asks before it changes any code.',
                 '• Type “deploy” to put the current main live (with a confirm step).',
                 '• Buttons under a problem: add a missing coin, investigate, deploy after a merge.',
             ]));

@@ -17,8 +17,10 @@ use Illuminate\Support\Facades\DB;
  * and are worked by `dev-agent/` on his PC, which polls `claim()` over HTTPS
  * (it dials out; no tunnel into the PC). Every step is told in the DM.
  *
- * The agent investigates with the read-only AI connector and may open a pull
- * request; it never merges, deploys or writes to this server. Merging is
+ * Nothing starts on its own (2027-01-01, Christian): a tap on Investigate lets
+ * the agent LOOK (read-only); if code must change it sends a plan, and only a
+ * tap on "Fix it" (`fixTap`) queues the job that writes it and opens a pull
+ * request. It never merges, deploys or writes to this server. Merging is
  * Christian's, on GitHub.
  */
 class DevBotJobs
@@ -185,10 +187,17 @@ class DevBotJobs
      * The agent's verdict. `summary` is private (it may name accounts — this
      * DM is the only place it goes); `links` are pull requests or branches.
      *
+     * `proposal` = a code change it wants to make: shown with a "Fix it" button
+     * and kept on the job until the owner answers. `warning` lists unsaved or
+     * unpushed work on the PC; `folders` identifies what was listed, so the
+     * agent can ask again if that changed before the tap.
+     *
      * @param  list<array{label: string, url: string}>  $links
+     * @param  array{plan: string, warning?: ?string, folders?: ?string}|null  $proposal
      */
-    public function finish(DevBotJob $job, bool $ok, string $summary, array $links = [], ?array $memory = null): void
+    public function finish(DevBotJob $job, bool $ok, string $summary, array $links = [], ?array $memory = null, ?array $proposal = null): void
     {
+        $proposal = $ok && trim((string) ($proposal['plan'] ?? '')) !== '' ? $proposal : null;
         $job->forceFill([
             'status' => $ok ? DevBotJob::DONE : DevBotJob::FAILED,
             'finished_at' => now(),
@@ -197,7 +206,7 @@ class DevBotJobs
         ])->save();
         $learned = $memory ? $this->remember($job, $memory) : null;
 
-        $lines = [($ok ? '✅' : '❌')." <b>Job #{$job->id} ".($ok ? 'done' : 'failed').'</b>', '', e(mb_substr($summary, 0, 3000))];
+        $lines = [($ok ? '✅' : '❌')." <b>Job #{$job->id} ".($ok ? 'done' : 'failed').'</b>', '', e(mb_substr($summary, 0, $proposal ? 1800 : 3000))];
         foreach ($links as $l) {
             $url = (string) ($l['url'] ?? '');
             if (preg_match('#^https://github\.com/#', $url)) {
@@ -210,7 +219,61 @@ class DevBotJobs
         if ($learned) {
             $lines[] = "\n🧠 Remembered: ".e($learned->title).' (Admin → Error Bot → Memory)';
         }
-        $this->telegram->send(implode("\n", $lines));
+        if ($proposal === null) {
+            $this->telegram->send(implode("\n", $lines));
+
+            return;
+        }
+
+        $lines[] = "\n🔧 <b>What I would change</b>\n".e(mb_substr(trim($proposal['plan']), 0, 1000));
+        if (trim((string) ($proposal['warning'] ?? '')) !== '') {
+            $lines[] = "\n✋ <b>You have work in progress</b>\n".e(mb_substr(trim($proposal['warning']), 0, 700));
+        }
+        $html = implode("\n", $lines);
+        $job->forceFill(['context' => ['proposal' => $proposal + ['message_html' => $html]] + ($job->context ?? [])])->save();
+        $this->telegram->send($html."\n\nNo code is changed yet. Shall I write the fix?", [[
+            ['text' => '🔧 Fix it', 'callback_data' => "fx:{$job->id}:go"],
+            ['text' => 'Not now', 'callback_data' => "fx:{$job->id}:no"],
+        ]]);
+    }
+
+    /**
+     * The owner's answer to a proposed code change. "go" queues ONE fix job
+     * that carries the approved plan; the PC agent writes code for no other job.
+     *
+     * @return array{toast: string, html: ?string}
+     */
+    public function fixTap(int $jobId, string $step, string $who): array
+    {
+        return DB::transaction(function () use ($jobId, $step, $who) {
+            $job = DevBotJob::whereKey($jobId)->lockForUpdate()->first();
+            $proposal = $job?->context['proposal'] ?? null;
+            if (! is_array($proposal)) {
+                return ['toast' => 'That proposal is gone.', 'html' => null];
+            }
+            if (! empty($proposal['answer'])) {
+                return ['toast' => 'Already answered: '.$proposal['answer'], 'html' => null];
+            }
+            $context = $job->context;
+            $fix = null;
+            if ($step === 'go') {
+                $base = array_diff_key($context, ['proposal' => 1]);
+                $fix = DevBotJob::create([
+                    'status' => DevBotJob::QUEUED, 'source' => 'fix', 'prompt' => $job->prompt,
+                    'context' => ['kind' => 'fix', 'from_job' => $job->id, 'plan' => $proposal['plan'],
+                        'findings' => $base['findings'] ?? mb_substr((string) $job->summary, 0, 6000),
+                        'folders' => $proposal['folders'] ?? null] + $base,
+                ]);
+            }
+            $answer = $fix ? "fix queued as job #{$fix->id} by {$who}" : "not now ({$who})";
+            $context['proposal']['answer'] = $answer;
+            $job->forceFill(['context' => $context])->save();
+            $html = (string) ($proposal['message_html'] ?? '');
+
+            return $fix
+                ? ['toast' => "Queued as job #{$fix->id}", 'html' => $html."\n\n🔧 Fix queued as job #{$fix->id} by ".e($who).".\n".e($this->waitingLine())]
+                : ['toast' => 'OK, nothing changed', 'html' => $html."\n\n⏸ Not now. No code was changed."];
+        });
     }
 
     /**
